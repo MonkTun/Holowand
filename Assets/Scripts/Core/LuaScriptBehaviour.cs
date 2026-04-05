@@ -137,11 +137,15 @@ public class LuaScriptBehaviour : MonoBehaviour
     // --- Module loading ---
 
     /// <summary>
-    /// Registers a global require() function that loads Lua modules from StreamingAssets/lib/.
+    /// Registers a global require() function that loads Lua modules.
+    /// Search order: experience-local folder first, then shared StreamingAssets/lib/.
     /// Modules are cached per script lifecycle — calling require("x") twice returns the same table.
     /// </summary>
     private void RegisterRequire()
     {
+        // Resolve the experience folder so local modules can be loaded from it
+        string experienceDir = Path.GetDirectoryName(Path.Combine(Application.streamingAssetsPath, luaFilePath));
+
         _script.Globals["require"] = DynValue.NewCallback((ctx, args) =>
         {
             string moduleName = args.AsStringUsingMeta(ctx, 0, "require");
@@ -149,12 +153,32 @@ public class LuaScriptBehaviour : MonoBehaviour
             if (_moduleCache.TryGetValue(moduleName, out DynValue cached))
                 return cached;
 
+            // Search order: experience-local folder first, then shared lib/
+            string localPath = Path.Combine(experienceDir, moduleName + ".lua");
             string libPath = Path.Combine(Application.streamingAssetsPath, "lib", moduleName + ".lua");
-            if (!File.Exists(libPath))
-                throw new ScriptRuntimeException($"module '{moduleName}' not found at: lib/{moduleName}.lua");
 
-            string code = File.ReadAllText(libPath);
-            DynValue result = LuaRuntime.Instance.Execute(_script, code, "lib/" + moduleName);
+            string resolvedPath = null;
+            string sourceName = null;
+
+            if (File.Exists(localPath))
+            {
+                resolvedPath = localPath;
+                // Build a relative source name for error messages
+                string relDir = Path.GetDirectoryName(luaFilePath);
+                sourceName = Path.Combine(relDir, moduleName + ".lua");
+            }
+            else if (File.Exists(libPath))
+            {
+                resolvedPath = libPath;
+                sourceName = "lib/" + moduleName;
+            }
+
+            if (resolvedPath == null)
+                throw new ScriptRuntimeException(
+                    $"module '{moduleName}' not found (searched: {Path.GetDirectoryName(luaFilePath)}/, lib/)");
+
+            string code = File.ReadAllText(resolvedPath);
+            DynValue result = LuaRuntime.Instance.Execute(_script, code, sourceName);
 
             if (result == null || result.IsNil())
                 result = DynValue.True;

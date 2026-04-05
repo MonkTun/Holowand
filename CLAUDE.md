@@ -153,6 +153,78 @@ Fires `"side_changed"` event on switch. Resets to Front on experience reload.
 3. Assign the 4 rects to SideBridge's serialized fields in Inspector
 4. Optionally assign a `TMP_FontAsset`
 
+## Shared Lua Libraries (`StreamingAssets/lib/`)
+
+Experiences can `require("libname")` to load reusable game libraries. Module cache clears on reload.
+
+| Library | Purpose |
+|---------|---------|
+| `fsm` | Finite state machine (enter/update/exit per state) |
+| `turns` | Turn-based multiplayer: player management, elimination, skip, reverse, scoring |
+| `pattern` | Gesture sequence matching with time limits |
+| `meter` | Value tracking with min/max and threshold callbacks |
+| `streak` | Consecutive hit/miss tracking with multipliers |
+| `deck` | Card deck: shuffle, draw, discard, reshuffle |
+| `hud` | Named UI element management across sides and 3D text |
+
+Libraries are decoupled from `holo.*` where possible. Games call `lib:input()` / `lib:update(dt)` — the game script glues platform events to library logic.
+
+## Experience Settings (`holo.settings`)
+
+Experiences can configure global engine behavior:
+
+| Setting | Effect |
+|---------|--------|
+| `uniform_sides` (bool) | All 4 sides show front camera texture; input always uses front mapping |
+| `flip_sides_y` (bool) | Sets localScale.y=1 on side rects (default -1 for pepper's ghost reflection) |
+
+Settings auto-reset on experience reload. Extend via `SettingsBridge.ApplySetting()`.
+
+## UI Prefabs (`holo.side.prefab`)
+
+| Function | Description |
+|----------|-------------|
+| `holo.side.prefab(side, name, opts)` | Spawn UI prefab from `Resources/UI/` into side rect, returns handle |
+| `holo.side.set_fill(handle, element, amount)` | Set Image.fillAmount via UIAccessor |
+| `holo.side.set_color(handle, element, color)` | Set Image.color via UIAccessor |
+
+UI prefabs use `UIAccessor` component (case-insensitive name lookup) to expose named child components.
+
+## Audio API
+
+| Function | Description |
+|----------|-------------|
+| `holo.play_sound(name, {volume})` | One-shot SFX from `Resources/Audio/` (pooled AudioSources) |
+| `holo.play_music(name, {loop, volume, pitch, channel})` | Named music channel (default "music") |
+| `holo.set_music(channel, {volume, pitch})` | Adjust playing music channel in real-time |
+| `holo.stop_music(channel?)` | Stop a music channel |
+| `holo.fade_out_music(duration, channel?)` | Fade out a music channel |
+| `holo.fade_out_all(duration)` | Fade out all music channels and active SFX |
+
+Multiple music channels can play simultaneously (e.g. "music" + "ambience").
+
+## Input Events
+
+| Event | Trigger |
+|-------|---------|
+| `swing_left/right/up/down` | Rising edge of swing detection |
+| `swing_circle` | All 4 directions hit within 2s window |
+| `button_press` | Rising edge of wand button or mouse left click |
+
+## PrefabRegistry
+
+Auto-loads prefabs from `Resources/Prefabs/` by name (case-insensitive). Falls back to Unity primitives. No inspector list needed — just drop prefabs in the folder.
+
+## Cauldron Chaos Demo (`experiences/cauldron_chaos/`)
+
+Multiplayer party game showcasing all platform features. Flow:
+- **Lobby**: Button press cycles player count (2-4), circle gesture starts
+- **Intro**: Cinematic cauldron entrance with VO
+- **Gameplay**: Turn-based pattern matching with spell cards, streak system, shared stability meter
+- **Audio**: Dynamic music pitch/boiling volume based on meter tension (ramps after |meter| > 33)
+
+Audio assets needed in `Resources/Audio/`: `lobby_music`, `game_music`, `boiling`, `vo_player_count`, `vo_lobby_start`, `vo_lobby_start2`, `vo_intro`, `game_player_1` through `game_player_4`, `game_yikes`, `game_eliminated`, `game_win1`, `game_win2`
+
 ## Conventions
 
 - C# classes: PascalCase. Private fields: `_camelCase`
