@@ -1,0 +1,4 @@
+- [Project Overview](project_overview.md) — Holowand is a UGC platform for holographic experiences, Lua-scripted via MoonSharp
+- [User Profile](user_profile.md) — Developer building the Holowand platform, working through phased roadmap
+- [Unity Components](feedback_unity_components.md) — Don't auto-add components; list them for manual Inspector setup
+- [Wand Hardware](project_wand_hardware.md) — ESP32-C6 + Yahboom 10-axis IMU, BLE protocol, firmware architecture, known orientation issues

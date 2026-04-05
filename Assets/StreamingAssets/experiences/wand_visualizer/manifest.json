@@ -1,0 +1,7 @@
+{
+    "name": "Wand Visualizer",
+    "description": "Real-time visualization of wand orientation, facing direction, and button state.",
+    "author": "Holowand Team",
+    "version": "1.0",
+    "entry": "main.lua"
+}

@@ -1,0 +1,7 @@
+{
+    "name": "Skull Demo",
+    "description": "Swing your wand to rotate a skull. Every 5 swings triggers an explosion!",
+    "author": "Holowand Team",
+    "version": "1.0",
+    "entry": "main.lua"
+}

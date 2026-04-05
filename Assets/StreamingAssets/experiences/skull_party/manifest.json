@@ -1,0 +1,7 @@
+{
+  "name": "Skull Party",
+  "description": "4-player hot-potato skull. Rotate it with swings — every 5 swings it explodes and passes to the next player!",
+  "author": "Holowand Team",
+  "version": "1.0",
+  "entry": "main.lua"
+}

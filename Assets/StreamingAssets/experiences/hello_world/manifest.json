@@ -1,0 +1,7 @@
+{
+    "name": "Hello World",
+    "description": "A minimal test experience that prints to the Lua console.",
+    "author": "Holowand Team",
+    "version": "1.0",
+    "entry": "main.lua"
+}

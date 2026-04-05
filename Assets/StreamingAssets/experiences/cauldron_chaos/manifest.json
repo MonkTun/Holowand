@@ -1,0 +1,7 @@
+{
+    "name": "Cauldron Chaos",
+    "id": "cauldron_chaos",
+    "description": "Competitive multiplayer cauldron-brewing party game. Cast spells, sabotage opponents, and don't let the cauldron explode!",
+    "author": "Holowand",
+    "entry": "main.lua"
+}
