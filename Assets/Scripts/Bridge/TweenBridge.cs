@@ -45,6 +45,7 @@ public class TweenBridge : MonoBehaviour
     public void Register(Script script, Table holo)
     {
         holo["tween"] = (System.Action<int, Table, float, string>)Tween;
+        holo["cancel_tween"] = (System.Action<int>)CancelTweensForEntity;
     }
 
     private void Tween(int handle, Table props, float duration, string easing)
@@ -149,6 +150,15 @@ public class TweenBridge : MonoBehaviour
             }
 
             _tweens[i] = tween;
+        }
+    }
+
+    public void CancelTweensForEntity(int handle)
+    {
+        for (int i = _tweens.Count - 1; i >= 0; i--)
+        {
+            if (_tweens[i].Handle == handle)
+                _tweens.RemoveAt(i);
         }
     }
 

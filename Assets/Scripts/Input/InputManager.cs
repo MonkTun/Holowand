@@ -73,6 +73,9 @@ public class InputManager : MonoBehaviour
     public bool swingDown = false;
     public bool swingCircle = false;
 
+    /// <summary>Raw vertical input velocity this frame (mouse delta Y or wand gyro Y).</summary>
+    public float LookY { get; private set; }
+
     private PlayerInput playerInput;
 
     private InputAction lookAction;
@@ -162,6 +165,8 @@ public class InputManager : MonoBehaviour
             if (wandRot.sqrMagnitude > 0.001f)
                 lookInput = wandRot;
         }
+
+        LookY = lookInput.y;
 
         float absX = Mathf.Abs(lookInput.x);
         float absY = Mathf.Abs(lookInput.y);

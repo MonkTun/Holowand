@@ -55,11 +55,33 @@ local function make_ingredients()
                 g.mimic_pattern = g.current_sequence
             end,
         },
+        Chopping minigame
+        {
+            name = "Carrot",
+            desc = "Chop the carrot!",
+            copies = 6,
+            minigame = "chopping",
+            minigame_opts = { food_type = "carrot", min_cuts = 7, max_cuts = 15, vo = "vo_game_carrot" },
+            on_success = function(g) end,
+            on_fail = function(g) end,
+        },
+        -- Fruit ninja minigame
+        -- {
+        --     name = "Fruit Ninja",
+        --     desc = "Slice the fruits!",
+        --     copies = 6,
+        --     minigame = "fruitninja",
+        --     minigame_opts = { num_fruits = 8, vo = "vo_game_fruitninja" },
+        --     on_success = function(g) end,
+        --     on_fail = function(g) end,
+        -- },
     }
     for _, t in ipairs(templates) do
-        for i = 1, 3 do
+        local copies = t.copies or 3
+        for i = 1, copies do
             local card = {}
             for k, v in pairs(t) do card[k] = v end
+            card.copies = nil
             table.insert(ingredients, card)
         end
     end

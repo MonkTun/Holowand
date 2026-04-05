@@ -19,6 +19,7 @@ public static class EntityBridge
         holo["scale"] = (System.Action<int, DynValue>)Scale;
         holo["get_position"] = (System.Func<int, Table>)GetPosition;
         holo["get_name"] = (System.Func<int, string>)GetName;
+        holo["get_bounds"] = (System.Func<int, Table>)GetBounds;
     }
 
     private static int Spawn(string prefabName, Table pos)
@@ -122,5 +123,31 @@ public static class EntityBridge
     {
         GameObject go = EntityManager.Instance.Get(handle);
         return go != null ? go.name : "";
+    }
+
+    /// <summary>
+    /// Returns the world-space axis-aligned bounding box of an entity.
+    /// { min_x, min_y, min_z, max_x, max_y, max_z, size_x, size_y, size_z }
+    /// </summary>
+    private static Table GetBounds(int handle)
+    {
+        GameObject go = EntityManager.Instance.Get(handle);
+        if (go == null) return null;
+
+        Renderer renderer = go.GetComponent<Renderer>();
+        if (renderer == null) return null;
+
+        Bounds b = renderer.bounds;
+        Table t = new Table(_script);
+        t["min_x"] = (double)b.min.x;
+        t["min_y"] = (double)b.min.y;
+        t["min_z"] = (double)b.min.z;
+        t["max_x"] = (double)b.max.x;
+        t["max_y"] = (double)b.max.y;
+        t["max_z"] = (double)b.max.z;
+        t["size_x"] = (double)b.size.x;
+        t["size_y"] = (double)b.size.y;
+        t["size_z"] = (double)b.size.z;
+        return t;
     }
 }

@@ -41,6 +41,7 @@ public static class HoloAPI
         WandBridge.Register(script, holo);
         SideBridge.Instance?.Register(script, holo);
         SettingsBridge.Register(script, holo);
+        CutBridge.Register(script, holo);
 
         script.Globals["holo"] = holo;
         return holo;

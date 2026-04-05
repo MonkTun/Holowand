@@ -53,7 +53,7 @@ local ctx = {
 function on_start()
     math.randomseed(os.time())
     holo.settings.set("uniform_sides", true)
-    holo.settings.set("flip_sides_y", true)
+    holo.settings.set("flip_sides_y", false)
 
     local hud = HUD.new()
     ctx.hud = hud
@@ -69,7 +69,7 @@ function on_start()
     g.volatile_active = false
     g.extra_turn = false
     g.mimic_pattern = nil
-    g.gauges_spawned = false
+
     g.current_sequence = nil
     g.current_card = nil
     g.pattern_matcher = nil
@@ -139,7 +139,9 @@ function on_update(dt)
     elapsed = elapsed + dt
     ctx.elapsed = elapsed
     sm:update(dt)
-    ctx.vis.update_cauldron()
+    if not sm:is("turn_minigame") and not sm:is("turn_play") then
+        ctx.vis.update_cauldron()
+    end
 end
 
 function on_destroy()

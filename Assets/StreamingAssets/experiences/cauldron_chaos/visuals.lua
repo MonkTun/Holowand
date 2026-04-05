@@ -13,10 +13,10 @@ function M.new(ctx)
         local abs_val = math.abs(val)
 
         if val < -50 then
-            local pulse = 3.0 + math.sin(ctx.elapsed * 8) * 0.15
+            local pulse = 6.0 + math.sin(ctx.elapsed * 8) * 0.3
             holo.scale(ctx.cauldron_body, pulse)
         else
-            holo.scale(ctx.cauldron_body, 3.0)
+            holo.scale(ctx.cauldron_body, 6.0)
         end
 
         local tension = math.max(0, (abs_val - 33) / 67)
@@ -24,25 +24,34 @@ function M.new(ctx)
         holo.set_music("ambience", { volume = 0.1 + tension * 0.9 })
     end
 
-    function vis.spawn_gauges()
-        for _, p in ipairs(ctx.g.turn_mgr.players) do
-            if p.alive then
-                gauge_handles[p.side] = holo.side.prefab(p.side, "Guage", {
-                    anchor_x = 0.5, anchor_y = 0.05,
-                })
-            end
-        end
-    end
-
-    function vis.update_meter_hud()
+    -- Show stability gauge on all alive players' screens (call on turn_result enter)
+    function vis.show_meter()
         local ratio = ctx.g.meter:ratio()
         local val = ctx.g.meter:get()
         local color = val < -50 and "#FF4444" or (val > 50 and "#44FF44" or "#FFAA00")
 
-        for side, handle in pairs(gauge_handles) do
-            holo.side.set_fill(handle, "fill", ratio)
-            holo.side.set_color(handle, "fill", color)
+        for _, p in ipairs(ctx.g.turn_mgr:get_alive()) do
+            gauge_handles[p.side] = holo.side.prefab(p.side, "Guage", {
+                anchor_x = 0.5, anchor_y = 0.5,
+            })
+            holo.side.set_fill(gauge_handles[p.side], "fill", ratio)
+            holo.side.set_color(gauge_handles[p.side], "fill", color)
         end
+
+        -- play VO when potion is getting unstable or almost ready
+        if val < -33 then
+            holo.play_sound("vo_potion_unstable")
+        elseif val > 33 then
+            holo.play_sound("vo_potion_ready")
+        end
+    end
+
+    -- Remove the meter gauges (call on turn_result exit)
+    function vis.hide_meter()
+        for side, handle in pairs(gauge_handles) do
+            holo.side.remove(handle)
+        end
+        gauge_handles = {}
     end
 
     function vis.show_inactive_sides()

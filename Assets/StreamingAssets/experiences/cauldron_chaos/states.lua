@@ -1,8 +1,10 @@
 -- FSM states for Cauldron Chaos
 -- Returns a factory: states.new(ctx) -> states table
 
-local Pattern = require("pattern")
+local Pattern  = require("pattern")
 local Patterns = require("patterns")
+local Chopping   = require("chopping")
+local FruitNinja = require("fruitninja")
 
 local M = {}
 
@@ -104,7 +106,7 @@ function M.new(ctx)
             holo.scale(ctx.cauldron_body, INTRO_SPAWN_SCALE)
 
             holo.tween(ctx.cauldron_body, { y = -2 }, INTRO_DURATION_S, "ease_out")
-            holo.tween(ctx.cauldron_body, { scale = 3 }, INTRO_DURATION_S, "ease_out")
+            holo.tween(ctx.cauldron_body, { scale = 6 }, INTRO_DURATION_S, "ease_out")
 
             vis.show_inactive_sides()
 
@@ -117,8 +119,9 @@ function M.new(ctx)
             end
         end,
         exit = function()
+            holo.cancel_tween(ctx.cauldron_body)
             holo.move(ctx.cauldron_body, { x = 0, y = -2, z = 0 })
-            holo.scale(ctx.cauldron_body, 3)
+            holo.scale(ctx.cauldron_body, 6)
             holo.fade_out_all(0.5)
         end,
     }
@@ -145,12 +148,6 @@ function M.new(ctx)
         enter = function()
             g.state_timer = 0
             local round = g.turn_mgr.round
-            hud:set_3d("center", "Round " .. round, { y = 3, size = 1.5, animate = true })
-
-            if not g.gauges_spawned then
-                vis.spawn_gauges()
-                g.gauges_spawned = true
-            end
 
             vis.show_inactive_sides()
 
@@ -159,7 +156,6 @@ function M.new(ctx)
                     size = 60, color = "#FFFFFF", anchor_x = 0.5, anchor_y = 0.5,
                 })
             end
-            vis.update_meter_hud()
         end,
         update = function(dt)
             g.state_timer = g.state_timer + dt
@@ -168,7 +164,6 @@ function M.new(ctx)
             end
         end,
         exit = function()
-            vis.clear_center_text()
             for _, p in ipairs(g.turn_mgr:get_alive()) do
                 hud:remove(p.side, "round")
             end
@@ -190,54 +185,43 @@ function M.new(ctx)
             g.current_card = g.ingredient_deck:draw()
             g.ingredient_deck:discard(g.current_card)
 
-            if g.mimic_pattern then
-                g.current_sequence = g.mimic_pattern
-                g.mimic_pattern = nil
-            else
-                g.current_sequence = Patterns.generate(g.turn_mgr.round, g.streak:current())
+            -- only generate swing pattern for non-minigame cards
+            if not g.current_card.minigame then
+                if g.mimic_pattern then
+                    g.current_sequence = g.mimic_pattern
+                    g.mimic_pattern = nil
+                else
+                    g.current_sequence = Patterns.generate(g.turn_mgr.round, g.streak:current())
+                end
             end
 
             if g.current_card.on_draw then
                 g.current_card.on_draw(g)
             end
 
-            hud:set(player.side, "turn_label", "Your turn, " .. player.name .. "!", {
-                size = 44, color = "#FFFF00", anchor_x = 0.5, anchor_y = 0.85,
-            })
-            hud:set(player.side, "card_name", g.current_card.name, {
-                size = 36, color = "#FF8800", anchor_x = 0.5, anchor_y = 0.65,
+            hud:set(player.side, "turn_label", player.name .. "'s turn", {
+                size = 48, color = "#FFFF00", anchor_x = 0.5, anchor_y = 0.6,
             })
             hud:set(player.side, "card_desc", g.current_card.desc, {
-                size = 24, color = "#CCAA66", anchor_x = 0.5, anchor_y = 0.55,
+                size = 28, color = "#CCAA66", anchor_x = 0.5, anchor_y = 0.4,
             })
 
-            for _, p in ipairs(g.turn_mgr:get_alive()) do
-                if p ~= player then
-                    hud:set(p.side, "watching", player.name .. "'s turn", {
-                        size = 36, color = "#888888", anchor_x = 0.5, anchor_y = 0.7,
-                    })
-                end
-            end
-
             holo.play_sound("whoosh")
-            vis.update_meter_hud()
         end,
         update = function(dt)
             g.state_timer = g.state_timer + dt
             if g.state_timer >= INTRO_DURATION then
-                get_sm():go("turn_play")
+                if g.current_card.minigame then
+                    get_sm():go("turn_minigame")
+                else
+                    get_sm():go("turn_play")
+                end
             end
         end,
         exit = function()
             local player = g.turn_mgr:current_player()
             hud:remove(player.side, "turn_label")
-            hud:remove(player.side, "card_name")
             hud:remove(player.side, "card_desc")
-            for _, p in ipairs(g.turn_mgr:get_alive()) do
-                if p ~= player then
-                    hud:remove(p.side, "watching")
-                end
-            end
         end,
     }
 
@@ -245,23 +229,72 @@ function M.new(ctx)
     -- TURN_PLAY
     -- ============================================================
 
+    -- Direction → rotation for Arrow prefab (arrow points right by default)
+    local DIR_ROT = {
+        up    = { x = 0, y = 0, z = 0 },
+        down  = { x = 0, y = 0, z = 180 },
+        left  = { x = 0, y = 0, z = 90 },
+        right = { x = 0, y = 0, z = -90 },
+    }
+
+    local function spawn_arrow(dir, pos, scale)
+        local h = holo.spawn("Arrow", pos)
+        holo.scale(h, scale * 2)
+        holo.tween(h, { scale = scale }, 0.1, "ease_out")
+        local rot = DIR_ROT[dir] or DIR_ROT.right
+        holo.rotate(h, rot)
+        return h
+    end
+
     states.turn_play = {
         enter = function()
-            g.play_grace = 0.3
+            g.play_grace = 0.5
             g.play_pattern_shown = false
             g.last_pattern_input = -1
             local player = g.turn_mgr:current_player()
             local seq = g.current_sequence
             local time_limit = Patterns.time_limit(seq, g.streak:current())
 
+            -- play voice-over
+            holo.play_sound("vo_game_stir")
+
+            -- hide cauldron
+            if ctx.cauldron_body then
+                holo.cancel_tween(ctx.cauldron_body)
+                holo.move(ctx.cauldron_body, { x = 0, y = -100, z = 0 })
+            end
+
+            -- arrow handles
+            g.stir_arrow = nil      -- main arrow (current direction)
+            g.stir_hint = nil       -- small hint arrow (next direction)
+            g.stir_gauge = nil      -- timer gauge
+
+            -- spawn timer gauge
+            g.stir_gauge = holo.side.prefab(player.side, "GuageCircle", {
+                anchor_x = 0.5, anchor_y = 0.85,
+            })
+
             g.pattern_matcher = Pattern.new(seq, { time_limit = time_limit })
 
             g.pattern_matcher:on("progress", function(step, total, dir)
                 holo.play_sound("whoosh")
-                hud:set(player.side, "pattern", "Pattern: " .. Patterns.format(seq, step), {
-                    size = 40, color = "#44FF44", anchor_x = 0.5, anchor_y = 0.35,
-                })
-                holo.tween(ctx.cauldron_body, { y = -1.85 }, 0.15, "bounce")
+
+                -- destroy old arrows
+                if g.stir_arrow then holo.destroy(g.stir_arrow) end
+                if g.stir_hint then holo.destroy(g.stir_hint) end
+                g.stir_arrow = nil
+                g.stir_hint = nil
+
+                -- show next direction (if not the last step)
+                if step < total then
+                    local next_dir = seq[step + 1]
+                    g.stir_arrow = spawn_arrow(next_dir, { x = 0, y = 0, z = 0 }, 1.2)
+                    -- hint for the one after that
+                    if step + 1 < total then
+                        local hint_dir = seq[step + 2]
+                        g.stir_hint = spawn_arrow(hint_dir, { x = 2.0, y = 0, z = 0 }, 0.2)
+                    end
+                end
             end)
 
             g.pattern_matcher:on("match", function(time_elapsed)
@@ -283,33 +316,122 @@ function M.new(ctx)
                 g.play_grace = g.play_grace - dt
                 if g.play_grace <= 0 and not g.play_pattern_shown then
                     g.play_pattern_shown = true
-                    local player = g.turn_mgr:current_player()
+                    -- show first arrow + hint
                     local seq = g.current_sequence
-                    hud:set(player.side, "pattern", "Pattern: " .. Patterns.format(seq), {
-                        size = 40, color = "#FFFFFF", anchor_x = 0.5, anchor_y = 0.35,
-                    })
-                    hud:set(player.side, "timer", string.format("Time: %.0fs", g.pattern_matcher.time_limit), {
-                        size = 28, color = "#AAAAAA", anchor_x = 0.5, anchor_y = 0.2,
-                    })
+                    g.stir_arrow = spawn_arrow(seq[1], { x = 0, y = 0, z = 0 }, 1.2)
+                    if #seq > 1 then
+                        g.stir_hint = spawn_arrow(seq[2], { x = 2.0, y = 0, z = 0 }, 0.2)
+                    end
                 end
                 return
             end
             g.pattern_matcher:update(dt)
 
-            if g.pattern_matcher and g.pattern_matcher:is_active() then
-                local remaining = g.pattern_matcher.time_limit - g.pattern_matcher._elapsed
-                local player = g.turn_mgr:current_player()
-                local color = remaining < 3 and "#FF4444" or "#AAAAAA"
-                hud:set(player.side, "timer", string.format("Time: %.0fs", math.max(0, remaining)), {
-                    size = 28, color = color, anchor_x = 0.5, anchor_y = 0.2,
-                })
+            -- update gauge
+            if g.stir_gauge and g.pattern_matcher and g.pattern_matcher:is_active() then
+                local ratio = math.max(0, 1 - g.pattern_matcher._elapsed / g.pattern_matcher.time_limit)
+                local color = ratio < 0.3 and "#FF4444" or (ratio < 0.6 and "#FFAA00" or "#44FF44")
+                holo.side.set_fill(g.stir_gauge, "fill", ratio)
+                holo.side.set_color(g.stir_gauge, "fill", color)
             end
         end,
         exit = function()
-            local player = g.turn_mgr:current_player()
-            hud:remove(player.side, "pattern")
-            hud:remove(player.side, "timer")
+            -- clean up arrows
+            if g.stir_arrow then holo.destroy(g.stir_arrow) end
+            if g.stir_hint then holo.destroy(g.stir_hint) end
+            g.stir_arrow = nil
+            g.stir_hint = nil
+            -- clean up gauge
+            if g.stir_gauge then
+                holo.side.remove(g.stir_gauge)
+                g.stir_gauge = nil
+            end
             g.pattern_matcher = nil
+            -- restore cauldron
+            if ctx.cauldron_body then
+                holo.move(ctx.cauldron_body, { x = 0, y = -2, z = 0 })
+                holo.scale(ctx.cauldron_body, 6)
+            end
+        end,
+    }
+
+    -- ============================================================
+    -- TURN_MINIGAME: runs a minigame instead of pattern matching
+    -- ============================================================
+
+    states.turn_minigame = {
+        enter = function()
+            g.play_grace = 0.5
+            local player = g.turn_mgr:current_player()
+            local card = g.current_card
+            local mg_opts = card.minigame_opts or {}
+
+            -- play voice-over for this ingredient
+            if mg_opts.vo then
+                holo.play_sound(mg_opts.vo)
+            end
+
+            -- hide cauldron to reduce visual clutter (cancel any active tweens first)
+            if ctx.cauldron_body then
+                holo.cancel_tween(ctx.cauldron_body)
+                holo.move(ctx.cauldron_body, { x = 0, y = -100, z = 0 })
+            end
+
+            g.minigame_bonus = 0
+
+            local minigame_type = card.minigame
+            local callbacks = {
+                hud         = hud,
+                side        = player.side,
+                on_complete = function()
+                    g.turn_success = true
+                    get_sm():go("turn_result")
+                end,
+                on_fail = function(reason)
+                    g.turn_success = false
+                    g.fail_reason = reason
+                    get_sm():go("turn_result")
+                end,
+                on_score = function(bonus)
+                    g.minigame_bonus = bonus
+                end,
+            }
+
+            if minigame_type == "fruitninja" then
+                callbacks.num_fruits = mg_opts.num_fruits or 8
+                g.minigame = FruitNinja.new(callbacks)
+            else
+                -- default: chopping
+                local min_cuts = mg_opts.min_cuts or 7
+                local max_cuts = mg_opts.max_cuts or 15
+                local num_cuts = math.random(min_cuts, max_cuts)
+                local time_limit = 1.5 + num_cuts * 0.2
+                callbacks.food_type = mg_opts.food_type or "carrot"
+                callbacks.num_cuts = num_cuts
+                callbacks.time_limit = time_limit
+                g.minigame = Chopping.new(callbacks)
+            end
+
+            g.minigame:start()
+        end,
+        update = function(dt)
+            if not g.minigame then return end
+            if g.play_grace > 0 then
+                g.play_grace = g.play_grace - dt
+                return
+            end
+            g.minigame:update(dt)
+        end,
+        exit = function()
+            if g.minigame then
+                g.minigame:cleanup()
+                g.minigame = nil
+            end
+            -- restore cauldron
+            if ctx.cauldron_body then
+                holo.move(ctx.cauldron_body, { x = 0, y = -2, z = 0 })
+                holo.scale(ctx.cauldron_body, 6)
+            end
         end,
     }
 
@@ -337,6 +459,12 @@ function M.new(ctx)
             end
 
             local points = math.floor(base * mult)
+            -- add speed bonus from minigame (if any)
+            local bonus = g.minigame_bonus or 0
+            if success and bonus > 0 then
+                points = points + bonus
+            end
+            g.minigame_bonus = 0
             g.meter:add(points)
             g.turn_mgr:add_score(player, success and math.abs(points) or 0)
 
@@ -378,7 +506,7 @@ function M.new(ctx)
             end
 
             vis.update_cauldron()
-            vis.update_meter_hud()
+            vis.show_meter()
         end,
         update = function(dt)
             g.state_timer = g.state_timer + dt
@@ -390,6 +518,7 @@ function M.new(ctx)
             local player = g.turn_mgr:current_player()
             hud:remove(player.side, "result")
             hud:remove(player.side, "streak")
+            vis.hide_meter()
         end,
     }
 
@@ -480,8 +609,7 @@ function M.new(ctx)
                     g.winner = alive[1]
                     get_sm():go("game_over")
                 else
-                    vis.update_meter_hud()
-                    local next_player = g.turn_mgr:next_turn()
+                            local next_player = g.turn_mgr:next_turn()
                     if next_player then
                         get_sm():go("round_start")
                     else
@@ -499,31 +627,25 @@ function M.new(ctx)
     states.game_over = {
         enter = function()
             g.state_timer = 0
-            local name = g.winner and g.winner.name or "Nobody"
 
             if g.winner then
                 holo.play_sound(math.random(2) == 1 and "game_win1" or "game_win2")
             end
 
-            hud:set_3d("center", name .. " WINS!", { y = 3, size = 2, spin = 30 })
-
-            for _, side in ipairs(SIDES) do
-                hud:set(side, "winner", name .. " wins!", {
-                    size = 60, color = "#FFD700", anchor_x = 0.5, anchor_y = 0.5,
-                })
-                hud:set(side, "restart", "Circle gesture to restart", {
-                    size = 24, color = "#888888", anchor_x = 0.5, anchor_y = 0.3,
-                })
-            end
-
+            -- show WIN or LOST on each player's side
             for _, p in ipairs(g.turn_mgr.players) do
-                local status = p.alive and "Winner" or "Eliminated"
-                hud:set(p.side, "final_score", status .. " - Score: " .. p.score, {
-                    size = 32, color = p.alive and "#FFD700" or "#666666",
-                    anchor_x = 0.5, anchor_y = 0.2,
-                })
+                if p == g.winner then
+                    hud:set(p.side, "result", "WIN", {
+                        size = 120, color = "#FFD700", anchor_x = 0.5, anchor_y = 0.5,
+                    })
+                else
+                    hud:set(p.side, "result", "LOST", {
+                        size = 120, color = "#FF2222", anchor_x = 0.5, anchor_y = 0.5,
+                    })
+                end
             end
 
+            -- victory explosions
             for i = 1, 3 do
                 holo.after(i * 0.5, function()
                     local angle = (i - 1) * 2.094
@@ -548,11 +670,16 @@ function M.new(ctx)
     function states.on_any_swing(direction)
         local sm = get_sm()
         if sm:is("lobby") then return end
+
+        -- Pattern matching (turn_play)
         if sm:is("turn_play") and g.play_grace <= 0 and g.pattern_matcher and g.pattern_matcher:is_active() then
             if ctx.elapsed < (g.last_pattern_input or 0) + SWING_COOLDOWN then return end
             g.last_pattern_input = ctx.elapsed
             g.pattern_matcher:input(direction)
+            return
         end
+
+        -- Chopping minigame reads holo.input.look_y directly — no swing routing needed
     end
 
     return states

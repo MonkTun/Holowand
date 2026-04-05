@@ -207,6 +207,7 @@ public class LuaScriptBehaviour : MonoBehaviour
         input["swing_down"] = im.swingDown;
         input["is_swinging"] = im.isSwinging;
         input["swing_circle"] = im.swingCircle;
+        input["look_y"] = (double)im.LookY;
     }
 
     private void FireInputEvents()
