@@ -55,7 +55,7 @@ local function make_ingredients()
                 g.mimic_pattern = g.current_sequence
             end,
         },
-        Chopping minigame
+        -- Chopping minigame
         {
             name = "Carrot",
             desc = "Chop the carrot!",
