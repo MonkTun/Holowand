@@ -28,6 +28,9 @@ static _Atomic int g_state  = 0;   // 0=disconnected 1=scanning 2=connecting 3=c
 static _Atomic int g_button = 0;   // 0=released 1=pressed
 static _Atomic int g_rotX   = 0;
 static _Atomic int g_rotY   = 0;
+static _Atomic int g_accX   = 0;   // acceleration in hundredths of g
+static _Atomic int g_accY   = 0;
+static _Atomic int g_accZ   = 0;
 
 // Orientation angles (×10 fixed-point from firmware, stored as raw ints)
 // Divide by 10.0 on the C# side to get degrees.
@@ -113,6 +116,9 @@ didDisconnectPeripheral:(CBPeripheral *)peripheral
     atomic_store(&g_button, 0);
     atomic_store(&g_rotX, 0);
     atomic_store(&g_rotY, 0);
+    atomic_store(&g_accX, 0);
+    atomic_store(&g_accY, 0);
+    atomic_store(&g_accZ, 0);
     atomic_store(&g_roll, 0);
     atomic_store(&g_pitch, 0);
     atomic_store(&g_yaw, 0);
@@ -190,6 +196,13 @@ didUpdateValueForCharacteristic:(CBCharacteristic *)characteristic
                 atomic_store(&g_rotX, [parts[1] intValue]);
                 atomic_store(&g_rotY, [parts[2] intValue]);
             }
+        } else if ([line hasPrefix:@"ACC "]) {
+            NSArray<NSString *> *parts = [line componentsSeparatedByString:@" "];
+            if (parts.count == 4) {
+                atomic_store(&g_accX, [parts[1] intValue]);
+                atomic_store(&g_accY, [parts[2] intValue]);
+                atomic_store(&g_accZ, [parts[3] intValue]);
+            }
         } else if ([line hasPrefix:@"ORI "]) {
             NSArray<NSString *> *parts = [line componentsSeparatedByString:@" "];
             if (parts.count == 4) {
@@ -243,6 +256,9 @@ void WandBLE_Disconnect(void) {
     atomic_store(&g_button, 0);
     atomic_store(&g_rotX, 0);
     atomic_store(&g_rotY, 0);
+    atomic_store(&g_accX, 0);
+    atomic_store(&g_accY, 0);
+    atomic_store(&g_accZ, 0);
     atomic_store(&g_roll, 0);
     atomic_store(&g_pitch, 0);
     atomic_store(&g_yaw, 0);
@@ -260,6 +276,16 @@ int  WandBLE_GetYaw(void)    { return atomic_load(&g_yaw);    }
 void WandBLE_ConsumeRotation(void) {
     atomic_store(&g_rotX, 0);
     atomic_store(&g_rotY, 0);
+}
+
+int  WandBLE_GetAccX(void)  { return atomic_load(&g_accX); }
+int  WandBLE_GetAccY(void)  { return atomic_load(&g_accY); }
+int  WandBLE_GetAccZ(void)  { return atomic_load(&g_accZ); }
+
+void WandBLE_ConsumeAcceleration(void) {
+    atomic_store(&g_accX, 0);
+    atomic_store(&g_accY, 0);
+    atomic_store(&g_accZ, 0);
 }
 
 void WandBLE_Shutdown(void) {

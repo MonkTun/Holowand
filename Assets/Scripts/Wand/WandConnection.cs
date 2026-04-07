@@ -26,6 +26,9 @@ public class WandConnection : MonoBehaviour
     /// <summary>Raw wand rotation this frame (gyro). Resets each frame.</summary>
     public Vector2 Rotation { get; private set; }
 
+    /// <summary>Raw wand acceleration this frame (hundredths of g). Resets each frame.</summary>
+    public Vector3 Acceleration { get; private set; }
+
     // ── Orientation ──────────────────────────────────────────────────────
     /// <summary>Roll in degrees (-180 to 180).</summary>
     public float Roll { get; private set; }
@@ -78,6 +81,10 @@ public class WandConnection : MonoBehaviour
     [DllImport("WandBLE")] private static extern int  WandBLE_GetPitch();
     [DllImport("WandBLE")] private static extern int  WandBLE_GetYaw();
     [DllImport("WandBLE")] private static extern void WandBLE_ConsumeRotation();
+    [DllImport("WandBLE")] private static extern int  WandBLE_GetAccX();
+    [DllImport("WandBLE")] private static extern int  WandBLE_GetAccY();
+    [DllImport("WandBLE")] private static extern int  WandBLE_GetAccZ();
+    [DllImport("WandBLE")] private static extern void WandBLE_ConsumeAcceleration();
     [DllImport("WandBLE")] private static extern void WandBLE_Shutdown();
 #endif
 
@@ -136,6 +143,7 @@ public class WandConnection : MonoBehaviour
         State = ConnectionState.Disconnected;
         ButtonPressed = false;
         Rotation = Vector2.zero;
+        Acceleration = Vector3.zero;
         _imuSettled = false;
         _stableFrameCount = 0;
         _smoothInitialized = false;
@@ -172,6 +180,10 @@ public class WandConnection : MonoBehaviour
         ButtonPressed = WandBLE_GetButton() != 0;
         Rotation = new Vector2(WandBLE_GetRotX(), WandBLE_GetRotY());
         WandBLE_ConsumeRotation();
+        // Don't consume acceleration — let atomics hold last value until next BLE packet.
+        // This is critical for delta-based detection: if Unity runs faster than BLE,
+        // current == prev → delta = 0 (correct). Consuming would create phantom deltas.
+        Acceleration = new Vector3(WandBLE_GetAccX(), WandBLE_GetAccY(), WandBLE_GetAccZ());
 
         // Orientation (firmware sends degrees × 10 with ×360 scaling, normalize to ±180)
         Roll  = NormalizeAngle(-WandBLE_GetRoll() / 10f);

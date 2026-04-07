@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -26,10 +27,6 @@ public class InputManager : MonoBehaviour
     };
 
     // Rotation axes per swing direction, remapped by current side.
-    // Front: up/down = X rot, left/right = Y rot
-    // Right: up/down = Z rot, left/right = Y rot
-    // Back:  up/down = X rot, left/right = Y rot (flipped)
-    // Left:  up/down = Z rot, left/right = Y rot (flipped)
     public Vector3 SwingUpRot => EffectiveSide switch
     {
         InputSide.Front => new Vector3(-90, 0, 0),
@@ -73,17 +70,18 @@ public class InputManager : MonoBehaviour
     public bool swingDown = false;
     public bool swingCircle = false;
 
-    /// <summary>Raw vertical input velocity this frame (mouse delta Y or wand gyro Y).</summary>
+    /// <summary>Raw vertical input velocity this frame (mouse delta Y or wand accel Y delta).</summary>
     public float LookY { get; private set; }
 
-    private PlayerInput playerInput;
+    /// <summary>Raw acceleration delta this frame (jerk). For debug visualization.</summary>
+    public Vector3 AccelDelta { get; private set; }
 
+    private PlayerInput playerInput;
     private InputAction lookAction;
 
     private void Awake()
     {
         playerInput = GetComponent<PlayerInput>();
-        
     }
 
     private void Start()
@@ -93,18 +91,30 @@ public class InputManager : MonoBehaviour
             lookAction = playerInput.actions.FindAction("Look");
             if (lookAction != null)
             {
-                lookAction.Enable(); 
+                lookAction.Enable();
                 lookAction.performed += OnLookPerformed;
                 lookAction.canceled += OnLookCanceled;
-                
-                Debug.Log("Successfully bound Look action!");
             }
-            else
-            {
-                Debug.LogError("Could not find 'Look' action in PlayerInput!");
-            }
-            
+
             playerInput.onActionTriggered += OnActionTriggered;
+        }
+
+        // Create debug accel indicator
+        if (debugMoveCursor)
+        {
+            var canvasGo = new GameObject("AccelDebugCanvas");
+            var canvas = canvasGo.AddComponent<Canvas>();
+            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            canvas.sortingOrder = 999;
+            canvasGo.AddComponent<UnityEngine.UI.CanvasScaler>();
+
+            var dotGo = new GameObject("AccelDot");
+            dotGo.transform.SetParent(canvasGo.transform, false);
+            var img = dotGo.AddComponent<UnityEngine.UI.Image>();
+            img.color = Color.red;
+            _debugIndicator = dotGo.GetComponent<RectTransform>();
+            _debugIndicator.sizeDelta = new Vector2(20, 20);
+            _debugIndicator.anchoredPosition = Vector2.zero;
         }
     }
 
@@ -115,7 +125,7 @@ public class InputManager : MonoBehaviour
             lookAction.performed -= OnLookPerformed;
             lookAction.canceled -= OnLookCanceled;
         }
-        
+
         if (playerInput != null)
         {
             playerInput.onActionTriggered -= OnActionTriggered;
@@ -127,59 +137,63 @@ public class InputManager : MonoBehaviour
         Debug.Log($"Action triggered: {context.action.name} - phase: {context.phase}");
     }
 
-    // --- Layer 1: EMA Low-Pass Filter ---
-    [Header("Layer 1: EMA Smoothing")]
-    [SerializeField] [Tooltip("EMA coefficient (0 = max smooth, 1 = no filter)")]
-    private float emaAlpha = 0.5f;
-    private Vector2 _smoothedInput;
+    // --- Wand Acceleration-Based Swing Detection ---
+    [Header("Wand: Acceleration Swing Detection")]
+    [SerializeField] [Tooltip("Minimum accel delta magnitude (g×100) to register a swing")]
+    private float accelSwingThreshold = 80f;
 
-    // --- Layer 2: Button-Press Debounce ---
-    [Header("Layer 2: Button Debounce")]
+    [Header("Wand: IMU Axis Mapping")]
+    private int horizontalAxis = 1;
+    private int verticalAxis = 2;
+
+    [Header("Debug: Accel Visualizer")]
+    [SerializeField] [Tooltip("Show on-screen dot that moves with wand acceleration")]
+    private bool debugMoveCursor = true;
+    [SerializeField] private float cursorSensitivity = 0.5f;
+    private RectTransform _debugIndicator;
+
+    // --- Mouse Fallback ---
+    [Header("Mouse: Fallback Swing Detection")]
+    [SerializeField] [Tooltip("Minimum mouse delta to register a swing")]
+    private float mouseSwingThreshold = 10f;
+
+    // --- Button Debounce ---
+    [Header("Button Debounce")]
     [SerializeField] [Tooltip("Ignore swing input for this long after button press")]
     private float buttonDebounceTime = 0.1f;
     private float _buttonDebounceTimer;
     private bool _prevButtonPressed;
 
-    // --- Layer 3: Intent Buffering ---
-    [Header("Layer 3: Intent Buffer")]
-    [SerializeField] [Tooltip("Minimum magnitude to start buffering")]
-    private float entryThreshold = 5f;
-    [SerializeField] [Tooltip("Peak magnitude required to confirm swing")]
-    private float swingThreshold = 18f;
-    [SerializeField] [Tooltip("How long to collect samples before deciding")]
-    private float intentBufferTime = 0.1f;
-    [SerializeField] [Tooltip("Fraction of samples that must agree on direction")]
-    private float consistencyRatio = 0.6f;
-    [SerializeField] [Tooltip("Minimum non-zero samples in buffer to confirm")]
-    private int minSamples = 3;
-
-    // Cooldown in seconds after a swing fires before the same direction can fire again
-    [Header("General")]
+    // --- Cooldowns ---
+    [Header("Cooldowns")]
     [SerializeField] private float swingCooldown = 0.3f;
-
-    // Wand input scaling — converts raw gyro ROT values to the same range as mouse deltas
-    [SerializeField] private float wandSensitivity = 0.05f;
+    [SerializeField] [Tooltip("Suppress opposite direction after swing to block rebound/deceleration")]
+    private float reboundSuppression = 0.25f;
 
     // When true, left/right swings are mirrored when the user is behind the display
     [SerializeField] private bool mirrorWhenBehind = true;
 
-    // Intent buffer state
-    private enum SwingDir { None, Up, Down, Left, Right }
-    private bool _buffering;
-    private float _bufferStart;
-    private float _bufferPeak;
-    private int _sampleCount;
-    private int[] _dirCounts = new int[5]; // indexed by SwingDir
-
     // Per-direction cooldowns
     private float _cooldownUp, _cooldownDown, _cooldownLeft, _cooldownRight;
 
-    // Circle detection — fires when all 4 swing directions are hit within a time window
+    // Acceleration macro-delta: compare current accel to accel N seconds ago
+    // This telescopes the sum of all frame deltas into a single subtraction,
+    // absorbing pre-swing wind-up and deceleration spikes.
+    private struct AccelRecord { public float time; public Vector3 accel; }
+    private readonly Queue<AccelRecord> _accelHistory = new Queue<AccelRecord>();
+    [Header("Accel Lookback Window")]
+    [SerializeField] [Tooltip("How far back to compare acceleration (seconds)")]
+    private float accelLookbackTime = 0.1f;
+
+    // Circle detection
+    [Header("Circle Gesture")]
     [SerializeField] private float circleTimeWindow = 2.0f;
     private bool _circleHitUp, _circleHitDown, _circleHitLeft, _circleHitRight;
     private float _circleTimer;
     private bool _circleCooldown;
     private float _circleCooldownTimer;
+
+    private enum SwingDir { None, Up, Down, Left, Right }
 
     private void Update()
     {
@@ -191,47 +205,14 @@ public class InputManager : MonoBehaviour
 
         if (playerInput == null || playerInput.actions == null) return;
 
-        InputAction lookAction = playerInput.actions.FindAction("Look");
-        if (lookAction == null) return;
+        // Tick cooldowns
+        float dt = Time.deltaTime;
+        _cooldownUp    = Mathf.Max(0f, _cooldownUp - dt);
+        _cooldownDown  = Mathf.Max(0f, _cooldownDown - dt);
+        _cooldownLeft  = Mathf.Max(0f, _cooldownLeft - dt);
+        _cooldownRight = Mathf.Max(0f, _cooldownRight - dt);
 
-        Vector2 rawInput = lookAction.ReadValue<Vector2>();
-        bool isWand = false;
-
-        // Blend in wand rotation when connected (wand takes priority)
-        if (WandConnection.Instance != null &&
-            WandConnection.Instance.State == WandConnection.ConnectionState.Connected)
-        {
-            Vector2 wandRot = WandConnection.Instance.Rotation * wandSensitivity;
-            if (wandRot.sqrMagnitude > 0.001f)
-            {
-                rawInput = wandRot;
-                isWand = true;
-            }
-        }
-
-        // --- Layer 1: EMA Low-Pass Filter ---
-        _smoothedInput = _smoothedInput * (1f - emaAlpha) + rawInput * emaAlpha;
-        Vector2 lookInput = _smoothedInput;
-
-        LookY = lookInput.y;
-
-        // --- Layer 2: Button-Press Debounce ---
-        if (isWand)
-        {
-            bool buttonNow = WandConnection.Instance.ButtonPressed;
-            if (buttonNow && !_prevButtonPressed)
-                _buttonDebounceTimer = buttonDebounceTime;
-            _prevButtonPressed = buttonNow;
-        }
-        if (_buttonDebounceTimer > 0f)
-        {
-            _buttonDebounceTimer -= Time.deltaTime;
-            ResetBuffer();
-            UpdateCircleDetection(false, false, false, false);
-            return;
-        }
-
-        // Mirror horizontal input when user is behind the display (wand-based)
+        // Mirror logic
         bool mirror = mirrorWhenBehind
             && WandConnection.Instance != null
             && WandConnection.Instance.IsCalibrated
@@ -240,122 +221,160 @@ public class InputManager : MonoBehaviour
         if (EffectiveSide == InputSide.Back || EffectiveSide == InputSide.Left)
             mirror = !mirror;
 
-        // Tick cooldowns
-        float dt = Time.deltaTime;
-        _cooldownUp    = Mathf.Max(0f, _cooldownUp - dt);
-        _cooldownDown  = Mathf.Max(0f, _cooldownDown - dt);
-        _cooldownLeft  = Mathf.Max(0f, _cooldownLeft - dt);
-        _cooldownRight = Mathf.Max(0f, _cooldownRight - dt);
+        // Determine input source
+        bool isWand = WandConnection.Instance != null
+            && WandConnection.Instance.State == WandConnection.ConnectionState.Connected;
 
-        // --- Layer 3: Intent Buffering ---
-        float absX = Mathf.Abs(lookInput.x);
-        float absY = Mathf.Abs(lookInput.y);
-        float magnitude = Mathf.Max(absX, absY);
-
-        // Classify this frame's direction
-        SwingDir frameDir = SwingDir.None;
-        if (magnitude > entryThreshold)
+        // --- Button Debounce + Edge Reset ---
+        if (isWand)
         {
-            if (absX > absY)
+            bool buttonNow = WandConnection.Instance.ButtonPressed;
+            // Clear accel history on both press and release edges
+            if (buttonNow != _prevButtonPressed)
             {
-                bool goingLeft = lookInput.x < 0f;
-                if (mirror) goingLeft = !goingLeft;
-                frameDir = goingLeft ? SwingDir.Left : SwingDir.Right;
+                _accelHistory.Clear();
+                if (buttonNow) _buttonDebounceTimer = buttonDebounceTime;
             }
-            else
+            _prevButtonPressed = buttonNow;
+
+            // No swing detection when button not held
+            if (!buttonNow)
             {
-                frameDir = lookInput.y > 0f ? SwingDir.Up : SwingDir.Down;
+                UpdateCircleDetection(false, false, false, false);
+                return;
+            }
+        }
+        if (_buttonDebounceTimer > 0f)
+        {
+            _buttonDebounceTimer -= dt;
+            _accelHistory.Clear();
+            UpdateCircleDetection(false, false, false, false);
+            return;
+        }
+
+        SwingDir detected = SwingDir.None;
+
+        if (isWand)
+        {
+            // --- Acceleration macro-delta: current vs lookbackTime ago ---
+            float now = Time.time;
+            Vector3 currentAccel = WandConnection.Instance.Acceleration;
+
+            // Record current frame
+            _accelHistory.Enqueue(new AccelRecord { time = now, accel = currentAccel });
+
+            // Prune entries older than lookback window
+            while (_accelHistory.Count > 1 && now - _accelHistory.Peek().time > accelLookbackTime)
+                _accelHistory.Dequeue();
+
+            // Macro-delta: net acceleration change over the lookback window
+            // Telescopes sum of all frame deltas into a single subtraction
+            Vector3 macroDelta = currentAccel - _accelHistory.Peek().accel;
+            AccelDelta = macroDelta;
+
+            // Extract mapped axes
+            float hVal = macroDelta[horizontalAxis];
+            float vVal = -macroDelta[verticalAxis];
+
+            LookY = vVal;
+
+            // Debug: show macro-delta as dot position
+            if (debugMoveCursor && _debugIndicator != null)
+            {
+                _debugIndicator.anchoredPosition = new Vector2(
+                    hVal * cursorSensitivity,
+                    vVal * cursorSensitivity);
+            }
+
+            float absH = Mathf.Abs(hVal);
+            float absV = Mathf.Abs(vVal);
+            float dominant = Mathf.Max(absH, absV);
+
+            if (dominant > accelSwingThreshold)
+            {
+                if (absH > absV)
+                {
+                    bool goingLeft = hVal < 0f;
+                    if (mirror) goingLeft = !goingLeft;
+                    detected = goingLeft ? SwingDir.Left : SwingDir.Right;
+                }
+                else
+                {
+                    detected = vVal > 0f ? SwingDir.Up : SwingDir.Down;
+                }
+
+                // Clear history after firing to prevent re-triggering on same motion
+                _accelHistory.Clear();
+
+                string label = detected == SwingDir.Up ? "DOWN" : detected == SwingDir.Down ? "UP" : detected.ToString();
+                Debug.Log($"[Accel Swing] macro=({macroDelta.x:F0},{macroDelta.y:F0},{macroDelta.z:F0}) h={hVal:F0} v={vVal:F0} → {label}");
+            }
+        }
+        else
+        {
+            // --- Mouse fallback (same as original gyro-based approach) ---
+            InputAction look = playerInput.actions.FindAction("Look");
+            if (look != null)
+            {
+                Vector2 mouseDelta = look.ReadValue<Vector2>();
+                LookY = mouseDelta.y;
+
+                float absX = Mathf.Abs(mouseDelta.x);
+                float absY = Mathf.Abs(mouseDelta.y);
+                float dominant = Mathf.Max(absX, absY);
+
+                if (dominant > mouseSwingThreshold)
+                {
+                    if (absX > absY)
+                    {
+                        bool goingLeft = mouseDelta.x < 0f;
+                        if (mirror) goingLeft = !goingLeft;
+                        detected = goingLeft ? SwingDir.Left : SwingDir.Right;
+                    }
+                    else
+                    {
+                        detected = mouseDelta.y > 0f ? SwingDir.Up : SwingDir.Down;
+                    }
+                }
             }
         }
 
-        // Feed into circle detection (uses entry threshold, not full confirmation)
+        // Feed into circle detection
         UpdateCircleDetection(
-            frameDir == SwingDir.Up, frameDir == SwingDir.Down,
-            frameDir == SwingDir.Left, frameDir == SwingDir.Right);
+            detected == SwingDir.Up, detected == SwingDir.Down,
+            detected == SwingDir.Left, detected == SwingDir.Right);
 
-        if (!_buffering)
+        // Fire swing with cooldown + rebound suppression
+        if (detected != SwingDir.None)
         {
-            // Start buffering when input exceeds entry threshold
-            if (frameDir != SwingDir.None)
-            {
-                _buffering = true;
-                _bufferStart = Time.time;
-                _bufferPeak = 0f;
-                _sampleCount = 0;
-                for (int i = 0; i < _dirCounts.Length; i++) _dirCounts[i] = 0;
-            }
-            else
-            {
-                return; // nothing happening
-            }
-        }
-
-        // Accumulate sample into buffer
-        if (frameDir != SwingDir.None)
-        {
-            _dirCounts[(int)frameDir]++;
-            _sampleCount++;
-            if (magnitude > _bufferPeak) _bufferPeak = magnitude;
-        }
-
-        // Check if buffer window has elapsed
-        float elapsed = Time.time - _bufferStart;
-        if (elapsed < intentBufferTime) return; // still collecting
-
-        // --- Evaluate buffer ---
-        SwingDir bestDir = SwingDir.None;
-        int bestCount = 0;
-        for (int i = 1; i < _dirCounts.Length; i++)
-        {
-            if (_dirCounts[i] > bestCount)
-            {
-                bestCount = _dirCounts[i];
-                bestDir = (SwingDir)i;
-            }
-        }
-
-        bool confirmed = _sampleCount >= minSamples
-            && _bufferPeak >= swingThreshold
-            && bestDir != SwingDir.None
-            && (float)bestCount / _sampleCount >= consistencyRatio;
-
-        if (confirmed)
-        {
-            switch (bestDir)
+            switch (detected)
             {
                 case SwingDir.Up when _cooldownUp <= 0f:
                     swingUp = true; _cooldownUp = swingCooldown;
-                    Debug.Log($"[Swing FIRED] UP (peak={_bufferPeak:F1} samples={_sampleCount} consistency={bestCount}/{_sampleCount})");
+                    _cooldownDown = Mathf.Max(_cooldownDown, reboundSuppression);
+                    Debug.Log("[Swing FIRED] UP");
                     break;
                 case SwingDir.Down when _cooldownDown <= 0f:
                     swingDown = true; _cooldownDown = swingCooldown;
-                    Debug.Log($"[Swing FIRED] DOWN (peak={_bufferPeak:F1} samples={_sampleCount} consistency={bestCount}/{_sampleCount})");
+                    _cooldownUp = Mathf.Max(_cooldownUp, reboundSuppression);
+                    Debug.Log("[Swing FIRED] DOWN");
                     break;
                 case SwingDir.Left when _cooldownLeft <= 0f:
                     swingLeft = true; _cooldownLeft = swingCooldown;
-                    Debug.Log($"[Swing FIRED] LEFT (peak={_bufferPeak:F1} samples={_sampleCount} consistency={bestCount}/{_sampleCount})");
+                    _cooldownRight = Mathf.Max(_cooldownRight, reboundSuppression);
+                    Debug.Log("[Swing FIRED] LEFT");
                     break;
                 case SwingDir.Right when _cooldownRight <= 0f:
                     swingRight = true; _cooldownRight = swingCooldown;
-                    Debug.Log($"[Swing FIRED] RIGHT (peak={_bufferPeak:F1} samples={_sampleCount} consistency={bestCount}/{_sampleCount})");
+                    _cooldownLeft = Mathf.Max(_cooldownLeft, reboundSuppression);
+                    Debug.Log("[Swing FIRED] RIGHT");
                     break;
             }
         }
-
-        ResetBuffer();
-    }
-
-    private void ResetBuffer()
-    {
-        _buffering = false;
-        _bufferPeak = 0f;
-        _sampleCount = 0;
-        for (int i = 0; i < _dirCounts.Length; i++) _dirCounts[i] = 0;
     }
 
     private void UpdateCircleDetection(bool candUp, bool candDown, bool candLeft, bool candRight)
     {
-        // Cooldown after firing
         if (_circleCooldown)
         {
             _circleCooldownTimer -= Time.deltaTime;
@@ -363,17 +382,14 @@ public class InputManager : MonoBehaviour
             return;
         }
 
-        // Record which directions have been hit (raw candidates, not confirmed swings)
         if (candUp) _circleHitUp = true;
         if (candDown) _circleHitDown = true;
         if (candLeft) _circleHitLeft = true;
         if (candRight) _circleHitRight = true;
 
-        // Start the timer once any direction is hit
         if (_circleHitUp || _circleHitDown || _circleHitLeft || _circleHitRight)
             _circleTimer += Time.deltaTime;
 
-        // All 4 directions hit = circle
         if (_circleHitUp && _circleHitDown && _circleHitLeft && _circleHitRight)
         {
             swingCircle = true;
@@ -383,7 +399,6 @@ public class InputManager : MonoBehaviour
             return;
         }
 
-        // Reset if taking too long
         if (_circleTimer > circleTimeWindow)
         {
             ResetCircleState();
@@ -401,22 +416,10 @@ public class InputManager : MonoBehaviour
 
     private void OnLookPerformed(InputAction.CallbackContext context)
     {
-        Debug.Log($"on look performed! ");
-
-        Vector2 lookDelta = context.ReadValue<Vector2>();
-
-        if (lookDelta.x < -0.1f)
-        {
-            Debug.Log($"Mouse moved Left! Delta X: {lookDelta.x}");
-        }
-        else if (lookDelta.x > 0.1f)
-        {
-            Debug.Log($"Mouse moved Right! Delta X: {lookDelta.x}");
-        }
+        // Mouse look callback — kept for debugging
     }
 
     private void OnLookCanceled(InputAction.CallbackContext context)
     {
-        // Add logic for when the mouse stops moving
     }
 }

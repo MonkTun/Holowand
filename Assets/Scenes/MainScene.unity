@@ -320,7 +320,16 @@ MonoBehaviour:
   swingUp: 0
   swingDown: 0
   swingCircle: 0
+  emaAlpha: 0.35
+  buttonDebounceTime: 0.15
+  entryThreshold: 5
   swingThreshold: 0.5
+  intentBufferTime: 0.18
+  consistencyRatio: 0.6
+  minSamples: 3
+  accelGateThreshold: 150
+  swingCooldown: 0.3
+  reboundSuppression: 0.25
   wandSensitivity: 0.05
   mirrorWhenBehind: 1
   circleTimeWindow: 1
@@ -2992,7 +3001,16 @@ MonoBehaviour:
   swingUp: 0
   swingDown: 0
   swingCircle: 0
+  emaAlpha: 0.35
+  buttonDebounceTime: 0.15
+  entryThreshold: 5
   swingThreshold: 0.5
+  intentBufferTime: 0.18
+  consistencyRatio: 0.6
+  minSamples: 3
+  accelGateThreshold: 150
+  swingCooldown: 0.3
+  reboundSuppression: 0.25
   wandSensitivity: 0.05
   mirrorWhenBehind: 1
   circleTimeWindow: 1

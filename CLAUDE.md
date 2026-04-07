@@ -66,6 +66,7 @@ Wand/
 |---------|--------|--------|
 | Button | `BTN=ON\n` / `BTN=OFF\n` | On press/release |
 | Rotation | `ROT <x> <y>\n` | While button held, per gyro frame |
+| Acceleration | `ACC <x> <y> <z>\n` | While button held, per accel frame |
 | Orientation | `ORI <roll*10> <pitch*10> <yaw*10>\n` | Every 100ms, always |
 | Mag cal | `MAGCAL=START\n` / `MAGCAL=DONE\n` | Long-press (3s) toggle |
 
@@ -73,6 +74,7 @@ Wand/
 
 - Angle: `raw / 32768.0 * 180.0` → degrees, sent as `lroundf(deg * 10)` (tenths)
 - Gyro: `raw / 32768.0 * 2000.0` → DPS, dead zone < 3.0, scaled `* 3.0`
+- Accel: `raw / 32768.0 * 16.0` → g-force, sent as `int(g * 100)` (hundredths of g)
 - Unity divides by 10 to recover degrees; negates roll and yaw for coordinate system match
 
 ### Magnetometer Calibration
@@ -89,36 +91,47 @@ Long-press button (3+ seconds) to toggle: first starts cal, second ends and save
 
 Pitch (X) tracks correctly. Yaw and Roll show ~half expected angle and jump erratically. All three use the same `angleToDeg()` formula. Root cause under investigation — see memory file `project_wand_hardware.md` for full details.
 
-### Wand Swing Detection — 3-Layer Pipeline
+### Wand Swing Detection — Acceleration Macro-Delta
 
-**Status**: Rebuilt April 2026. Replaced naive time-window hit counter with a 3-layer filtering pipeline inspired by commercial motion controller games (Wii, Joy-Con, fighting game input buffering).
+**Status**: Rebuilt April 2026. Evolved through multiple approaches: gyro threshold → gyro + EMA/intent buffer → acceleration-based jerk detection → **macro-delta** (current). Previous gyro-based version backed up as `InputManager_GyroV4.cs.bak`.
 
-**Background**: BLE gyro data arrives in bursts (`value, value, 0, 0, value, value`). Previous approaches (simple threshold, consecutive frames, time-window counting) all suffered from false positives on button press jitter and brief noise spikes.
+**Why acceleration over gyro**: Gyro rotation data can't distinguish intentional swings from hand rebounds — both produce angular velocity. Acceleration measures actual hand force, making rebounds naturally weaker. The firmware now sends `ACC x y z` (accelerometer frame 0x51) alongside `ROT` and `ORI`.
 
-**Current approach** (3 layers, all parameters serialized and tunable in Inspector):
+**Core algorithm — Macro-Delta with lookback window**:
 
-1. **EMA Low-Pass Filter**: Smooths raw input before any threshold check. Eliminates single-frame BLE burst spikes.
-2. **Button-Press Debounce**: Ignores all swing input for `buttonDebounceTime` after wand button rising edge. Prevents hand jitter from button press.
-3. **Intent Buffering**: When smoothed input exceeds `entryThreshold`, collects samples for `intentBufferTime` (~180ms), then evaluates:
-   - Peak magnitude must exceed `swingThreshold`
-   - Dominant direction must be consistent across `consistencyRatio` of samples
-   - Must have at least `minSamples` non-zero readings in the buffer
+Instead of comparing acceleration frame-to-frame (which catches pre-swing wind-up and deceleration spikes), we compare current acceleration to acceleration `accelLookbackTime` seconds ago. Mathematically, this is equivalent to summing all frame deltas over the window (telescoping sum: `A_n - A_0`), but requires only one subtraction.
+
+This absorbs:
+- **Pre-swing wind-up**: Hand cocks backward before a swing (brief opposite spike)
+- **Deceleration whip**: Hand decelerates at end of swing (opposite spike)
+- Both are 1-2 frames vs 6-8 frames of sustained swing → net vector stays correct
+
+**Pipeline**:
+1. **Button-press debounce**: Ignore input for `buttonDebounceTime` after wand button press
+2. **Accel history queue**: Enqueue `(time, accel)` each frame, dequeue entries older than `accelLookbackTime`
+3. **Macro-delta**: `currentAccel - oldestInQueue` = net force over lookback window
+4. **Axis mapping**: Extract horizontal/vertical from mapped IMU axes (configurable)
+5. **Threshold + cooldown**: Fire swing if dominant axis exceeds `accelSwingThreshold`, with per-direction cooldown and opposite-direction rebound suppression
+6. **Clear history on fire**: Prevents re-triggering on the same motion's tail
+
+**Important — no consume pattern for acceleration**: Unlike gyro `ROT` data, acceleration atomics in the native plugin are NOT zeroed after reading. This is critical: if Unity runs faster than BLE, `current == prev` → delta = 0 (correct). Consuming would create phantom deltas.
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `emaAlpha` | 0.35 | EMA filter coefficient (0 = max smooth, 1 = no filter) |
-| `buttonDebounceTime` | 0.15s | Ignore swing input after button press |
-| `entryThreshold` | 5 | Minimum magnitude to start buffering |
-| `swingThreshold` | 18 | Peak magnitude required to confirm swing |
-| `intentBufferTime` | 0.18s | Sample collection window before decision |
-| `consistencyRatio` | 0.6 | Fraction of samples that must agree on direction |
-| `minSamples` | 3 | Minimum non-zero samples in buffer |
-| `swingCooldown` | 0.3s | Cooldown after swing fires |
-| `wandSensitivity` | 0.05 | Multiplier on raw wand gyro values |
+| `accelSwingThreshold` | 80 | Minimum macro-delta magnitude to register swing (g×100 units) |
+| `accelLookbackTime` | 0.1s | How far back to compare acceleration |
+| `horizontalAxis` | 1 | IMU axis for left/right (0=X, 1=Y, 2=Z) |
+| `verticalAxis` | 2 | IMU axis for up/down (0=X, 1=Y, 2=Z) |
+| `buttonDebounceTime` | 0.1s | Ignore swing input after button press |
+| `swingCooldown` | 0.3s | Per-direction cooldown after swing fires |
+| `reboundSuppression` | 0.25s | Suppress opposite direction after swing |
+| `mouseSwingThreshold` | 10 | Threshold for mouse fallback (non-wand) |
 
-**Scaled wand values observed**: Idle jitter ~0.5-8, gentle movement ~5-10, real swings ~20-80.
+**Debug visualizer**: Set `debugMoveCursor = true` in Inspector to show a red dot on screen that moves with the macro-delta vector. Useful for axis mapping discovery and threshold tuning.
 
-**Note**: The wand firmware does NOT send acceleration data (IMU frame 0x51 is discarded). All detection works from gyro rotation only. Adding acceleration would require a firmware update.
+**Vertical axis is negated** in code (`-macroDelta[verticalAxis]`) to match Unity screen coordinates.
+
+**Tween interruption fix**: `TweenBridge.cs` now snaps any in-progress tween to its end state before starting a new tween on the same entity, preventing rotation drift from overlapping tweens.
 
 ## Input Side Switching (Pepper's Ghost)
 

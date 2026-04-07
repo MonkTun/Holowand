@@ -235,6 +235,21 @@ void loop() {
         }
       }
     }
+    else if (id == 0x51) {
+      // Accelerometer — send linear acceleration while armed
+      if (armed && deviceConnected) {
+        int16_t axRaw = toInt16(data[0], data[1]);
+        int16_t ayRaw = toInt16(data[2], data[3]);
+        int16_t azRaw = toInt16(data[4], data[5]);
+        // Convert: raw / 32768 * 16g, send as hundredths of g
+        int ax = (int)(axRaw / 32768.0f * 16.0f * 100);
+        int ay = (int)(ayRaw / 32768.0f * 16.0f * 100);
+        int az = (int)(azRaw / 32768.0f * 16.0f * 100);
+        char msg[48];
+        snprintf(msg, sizeof(msg), "ACC %d %d %d\n", ax, ay, az);
+        bleSend(msg);
+      }
+    }
     else if (id == 0x53) {
       // Angle — absolute orientation from IMU's 9-axis Kalman fusion
       g_roll  = angleToDeg(toInt16(data[0], data[1]));

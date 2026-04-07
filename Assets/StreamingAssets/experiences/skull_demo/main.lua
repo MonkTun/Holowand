@@ -10,6 +10,8 @@ local swing_count = 0
 function on_start()
     print("Skull Demo started!")
 
+    holo.settings.set("uniform_sides", true)
+
     skull = holo.spawn("skull", { x = 0, y = 0, z = 0 })
     holo.tween(skull, { y = 2 }, 2.0, "ease_out")
 
@@ -57,13 +59,6 @@ function on_start()
     holo.on("swing_down", function()
         rot_x = rot_x + 90
         on_swing({ rot_x = 90, world = true })
-    end)
-
-    -- Circle gesture to go back to menu (with delay so it doesn't trigger immediately)
-    holo.on("swing_circle", function()
-        if elapsed < 1.0 then return end
-        print("Loading hello_world...")
-        holo.load_scene("hello_world")
     end)
 end
 

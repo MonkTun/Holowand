@@ -117,6 +117,48 @@ public class TweenBridge : MonoBehaviour
             entry.EndScale = new Vector3(s, s, s);
         }
 
+        // Cancel any existing tweens on the same entity to prevent conflicts.
+        // Snap to their end state first so we don't accumulate rotation drift.
+        for (int i = _tweens.Count - 1; i >= 0; i--)
+        {
+            if (_tweens[i].Handle == handle)
+            {
+                var old = _tweens[i];
+                GameObject existing = EntityManager.Instance.Get(handle);
+                if (existing != null)
+                {
+                    if (old.TweenPos) existing.transform.position = old.EndPos;
+                    if (old.TweenRot) existing.transform.rotation = old.EndRot;
+                    if (old.TweenScale) existing.transform.localScale = old.EndScale;
+                }
+                _tweens.RemoveAt(i);
+            }
+        }
+
+        // Re-capture start state after snapping previous tweens to their targets
+        go = EntityManager.Instance.Get(handle);
+        if (go == null) return;
+        entry.StartPos = go.transform.position;
+        entry.StartRot = go.transform.rotation;
+        entry.StartScale = go.transform.localScale;
+
+        // Recompute end rotation from the snapped start
+        if (entry.TweenRot)
+        {
+            float rx = (float)(props.Get("rot_x").CastToNumber() ?? 0);
+            float ry = (float)(props.Get("rot_y").CastToNumber() ?? 0);
+            float rz = (float)(props.Get("rot_z").CastToNumber() ?? 0);
+            bool world = props.Get("world").Type == DataType.Boolean && props.Get("world").Boolean;
+            bool relative = props.Get("relative").Type == DataType.Boolean && props.Get("relative").Boolean;
+
+            if (world)
+                entry.EndRot = Quaternion.Euler(rx, ry, rz) * entry.StartRot;
+            else if (relative)
+                entry.EndRot = entry.StartRot * Quaternion.Euler(rx, ry, rz);
+            else
+                entry.EndRot = Quaternion.Euler(rx, ry, rz);
+        }
+
         _tweens.Add(entry);
     }
 
