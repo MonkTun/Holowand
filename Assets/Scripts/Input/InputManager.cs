@@ -127,13 +127,34 @@ public class InputManager : MonoBehaviour
         Debug.Log($"Action triggered: {context.action.name} - phase: {context.phase}");
     }
 
-    [SerializeField] private float swingThreshold = 10f;
+    // --- Layer 1: EMA Low-Pass Filter ---
+    [Header("Layer 1: EMA Smoothing")]
+    [SerializeField] [Tooltip("EMA coefficient (0 = max smooth, 1 = no filter)")]
+    private float emaAlpha = 0.5f;
+    private Vector2 _smoothedInput;
 
-    // Time window: direction must be seen this many times within the window to confirm
-    [SerializeField] private int swingConfirmHits = 2;
-    [SerializeField] private float swingConfirmWindow = 0.15f;  // seconds
+    // --- Layer 2: Button-Press Debounce ---
+    [Header("Layer 2: Button Debounce")]
+    [SerializeField] [Tooltip("Ignore swing input for this long after button press")]
+    private float buttonDebounceTime = 0.1f;
+    private float _buttonDebounceTimer;
+    private bool _prevButtonPressed;
+
+    // --- Layer 3: Intent Buffering ---
+    [Header("Layer 3: Intent Buffer")]
+    [SerializeField] [Tooltip("Minimum magnitude to start buffering")]
+    private float entryThreshold = 5f;
+    [SerializeField] [Tooltip("Peak magnitude required to confirm swing")]
+    private float swingThreshold = 18f;
+    [SerializeField] [Tooltip("How long to collect samples before deciding")]
+    private float intentBufferTime = 0.1f;
+    [SerializeField] [Tooltip("Fraction of samples that must agree on direction")]
+    private float consistencyRatio = 0.6f;
+    [SerializeField] [Tooltip("Minimum non-zero samples in buffer to confirm")]
+    private int minSamples = 3;
 
     // Cooldown in seconds after a swing fires before the same direction can fire again
+    [Header("General")]
     [SerializeField] private float swingCooldown = 0.3f;
 
     // Wand input scaling — converts raw gyro ROT values to the same range as mouse deltas
@@ -142,9 +163,15 @@ public class InputManager : MonoBehaviour
     // When true, left/right swings are mirrored when the user is behind the display
     [SerializeField] private bool mirrorWhenBehind = true;
 
-    // Swing confirmation state — hit count and time of first hit in current window
-    private int _confirmUp, _confirmDown, _confirmLeft, _confirmRight;
-    private float _windowUp, _windowDown, _windowLeft, _windowRight;
+    // Intent buffer state
+    private enum SwingDir { None, Up, Down, Left, Right }
+    private bool _buffering;
+    private float _bufferStart;
+    private float _bufferPeak;
+    private int _sampleCount;
+    private int[] _dirCounts = new int[5]; // indexed by SwingDir
+
+    // Per-direction cooldowns
     private float _cooldownUp, _cooldownDown, _cooldownLeft, _cooldownRight;
 
     // Circle detection — fires when all 4 swing directions are hit within a time window
@@ -167,7 +194,8 @@ public class InputManager : MonoBehaviour
         InputAction lookAction = playerInput.actions.FindAction("Look");
         if (lookAction == null) return;
 
-        Vector2 lookInput = lookAction.ReadValue<Vector2>();
+        Vector2 rawInput = lookAction.ReadValue<Vector2>();
+        bool isWand = false;
 
         // Blend in wand rotation when connected (wand takes priority)
         if (WandConnection.Instance != null &&
@@ -176,15 +204,32 @@ public class InputManager : MonoBehaviour
             Vector2 wandRot = WandConnection.Instance.Rotation * wandSensitivity;
             if (wandRot.sqrMagnitude > 0.001f)
             {
-                lookInput = wandRot;
-                Debug.Log($"[Wand Input] raw={WandConnection.Instance.Rotation} scaled={wandRot} threshold={swingThreshold}");
+                rawInput = wandRot;
+                isWand = true;
             }
         }
 
+        // --- Layer 1: EMA Low-Pass Filter ---
+        _smoothedInput = _smoothedInput * (1f - emaAlpha) + rawInput * emaAlpha;
+        Vector2 lookInput = _smoothedInput;
+
         LookY = lookInput.y;
 
-        float absX = Mathf.Abs(lookInput.x);
-        float absY = Mathf.Abs(lookInput.y);
+        // --- Layer 2: Button-Press Debounce ---
+        if (isWand)
+        {
+            bool buttonNow = WandConnection.Instance.ButtonPressed;
+            if (buttonNow && !_prevButtonPressed)
+                _buttonDebounceTimer = buttonDebounceTime;
+            _prevButtonPressed = buttonNow;
+        }
+        if (_buttonDebounceTimer > 0f)
+        {
+            _buttonDebounceTimer -= Time.deltaTime;
+            ResetBuffer();
+            UpdateCircleDetection(false, false, false, false);
+            return;
+        }
 
         // Mirror horizontal input when user is behind the display (wand-based)
         bool mirror = mirrorWhenBehind
@@ -192,107 +237,120 @@ public class InputManager : MonoBehaviour
             && WandConnection.Instance.IsCalibrated
             && WandConnection.Instance.Facing == WandConnection.FacingSide.Back;
 
-        // Also mirror when the active input side faces the opposite direction
         if (EffectiveSide == InputSide.Back || EffectiveSide == InputSide.Left)
             mirror = !mirror;
 
         // Tick cooldowns
         float dt = Time.deltaTime;
-        _cooldownUp = Mathf.Max(0f, _cooldownUp - dt);
-        _cooldownDown = Mathf.Max(0f, _cooldownDown - dt);
-        _cooldownLeft = Mathf.Max(0f, _cooldownLeft - dt);
+        _cooldownUp    = Mathf.Max(0f, _cooldownUp - dt);
+        _cooldownDown  = Mathf.Max(0f, _cooldownDown - dt);
+        _cooldownLeft  = Mathf.Max(0f, _cooldownLeft - dt);
         _cooldownRight = Mathf.Max(0f, _cooldownRight - dt);
 
-        // Determine candidate direction (dominant axis, above threshold)
-        bool candidateUp = false, candidateDown = false, candidateLeft = false, candidateRight = false;
+        // --- Layer 3: Intent Buffering ---
+        float absX = Mathf.Abs(lookInput.x);
+        float absY = Mathf.Abs(lookInput.y);
+        float magnitude = Mathf.Max(absX, absY);
 
-        if (absX > absY)
+        // Classify this frame's direction
+        SwingDir frameDir = SwingDir.None;
+        if (magnitude > entryThreshold)
         {
-            if (absX > swingThreshold)
+            if (absX > absY)
             {
                 bool goingLeft = lookInput.x < 0f;
                 if (mirror) goingLeft = !goingLeft;
-                candidateLeft = goingLeft;
-                candidateRight = !goingLeft;
-            }
-        }
-        else
-        {
-            if (absY > swingThreshold)
-            {
-                candidateUp = lookInput.y > 0f;
-                candidateDown = lookInput.y < 0f;
-            }
-        }
-
-        // Time-window confirmation: count hits within window, allow gaps between BLE packets
-        float now = Time.time;
-        UpdateConfirm(candidateUp,    ref _confirmUp,    ref _windowUp,    now);
-        UpdateConfirm(candidateDown,  ref _confirmDown,  ref _windowDown,  now);
-        UpdateConfirm(candidateLeft,  ref _confirmLeft,  ref _windowLeft,  now);
-        UpdateConfirm(candidateRight, ref _confirmRight, ref _windowRight, now);
-
-        if (candidateUp || candidateDown || candidateLeft || candidateRight)
-            Debug.Log($"[Swing Confirm] U={_confirmUp} D={_confirmDown} L={_confirmLeft} R={_confirmRight} need={swingConfirmHits} cdU={_cooldownUp:F2} cdD={_cooldownDown:F2}");
-
-        // Fire swing when enough hits accumulated within the window
-        if (_confirmUp >= swingConfirmHits && _cooldownUp <= 0f)
-        {
-            swingUp = true;
-            _confirmUp = 0;
-            _cooldownUp = swingCooldown;
-            Debug.Log("[Swing FIRED] UP");
-        }
-        if (_confirmDown >= swingConfirmHits && _cooldownDown <= 0f)
-        {
-            swingDown = true;
-            _confirmDown = 0;
-            _cooldownDown = swingCooldown;
-            Debug.Log("[Swing FIRED] DOWN");
-        }
-        if (_confirmLeft >= swingConfirmHits && _cooldownLeft <= 0f)
-        {
-            swingLeft = true;
-            _confirmLeft = 0;
-            _cooldownLeft = swingCooldown;
-            Debug.Log("[Swing FIRED] LEFT");
-        }
-        if (_confirmRight >= swingConfirmHits && _cooldownRight <= 0f)
-        {
-            swingRight = true;
-            _confirmRight = 0;
-            _cooldownRight = swingCooldown;
-            Debug.Log("[Swing FIRED] RIGHT");
-        }
-
-        // Circle gesture detection — use raw candidates (not confirmed swings)
-        // so the circle doesn't need each direction to fully confirm
-        UpdateCircleDetection(candidateUp, candidateDown, candidateLeft, candidateRight);
-    }
-
-    private void UpdateConfirm(bool candidate, ref int count, ref float windowStart, float now)
-    {
-        if (candidate)
-        {
-            if (count == 0)
-                windowStart = now;  // start new window
-
-            // if still within the window, increment; otherwise reset and start fresh
-            if (now - windowStart <= swingConfirmWindow)
-            {
-                count++;
+                frameDir = goingLeft ? SwingDir.Left : SwingDir.Right;
             }
             else
             {
-                count = 1;
-                windowStart = now;
+                frameDir = lookInput.y > 0f ? SwingDir.Up : SwingDir.Down;
             }
         }
-        else if (count > 0 && now - windowStart > swingConfirmWindow)
+
+        // Feed into circle detection (uses entry threshold, not full confirmation)
+        UpdateCircleDetection(
+            frameDir == SwingDir.Up, frameDir == SwingDir.Down,
+            frameDir == SwingDir.Left, frameDir == SwingDir.Right);
+
+        if (!_buffering)
         {
-            // window expired with no new hit — reset stale counts
-            count = 0;
+            // Start buffering when input exceeds entry threshold
+            if (frameDir != SwingDir.None)
+            {
+                _buffering = true;
+                _bufferStart = Time.time;
+                _bufferPeak = 0f;
+                _sampleCount = 0;
+                for (int i = 0; i < _dirCounts.Length; i++) _dirCounts[i] = 0;
+            }
+            else
+            {
+                return; // nothing happening
+            }
         }
+
+        // Accumulate sample into buffer
+        if (frameDir != SwingDir.None)
+        {
+            _dirCounts[(int)frameDir]++;
+            _sampleCount++;
+            if (magnitude > _bufferPeak) _bufferPeak = magnitude;
+        }
+
+        // Check if buffer window has elapsed
+        float elapsed = Time.time - _bufferStart;
+        if (elapsed < intentBufferTime) return; // still collecting
+
+        // --- Evaluate buffer ---
+        SwingDir bestDir = SwingDir.None;
+        int bestCount = 0;
+        for (int i = 1; i < _dirCounts.Length; i++)
+        {
+            if (_dirCounts[i] > bestCount)
+            {
+                bestCount = _dirCounts[i];
+                bestDir = (SwingDir)i;
+            }
+        }
+
+        bool confirmed = _sampleCount >= minSamples
+            && _bufferPeak >= swingThreshold
+            && bestDir != SwingDir.None
+            && (float)bestCount / _sampleCount >= consistencyRatio;
+
+        if (confirmed)
+        {
+            switch (bestDir)
+            {
+                case SwingDir.Up when _cooldownUp <= 0f:
+                    swingUp = true; _cooldownUp = swingCooldown;
+                    Debug.Log($"[Swing FIRED] UP (peak={_bufferPeak:F1} samples={_sampleCount} consistency={bestCount}/{_sampleCount})");
+                    break;
+                case SwingDir.Down when _cooldownDown <= 0f:
+                    swingDown = true; _cooldownDown = swingCooldown;
+                    Debug.Log($"[Swing FIRED] DOWN (peak={_bufferPeak:F1} samples={_sampleCount} consistency={bestCount}/{_sampleCount})");
+                    break;
+                case SwingDir.Left when _cooldownLeft <= 0f:
+                    swingLeft = true; _cooldownLeft = swingCooldown;
+                    Debug.Log($"[Swing FIRED] LEFT (peak={_bufferPeak:F1} samples={_sampleCount} consistency={bestCount}/{_sampleCount})");
+                    break;
+                case SwingDir.Right when _cooldownRight <= 0f:
+                    swingRight = true; _cooldownRight = swingCooldown;
+                    Debug.Log($"[Swing FIRED] RIGHT (peak={_bufferPeak:F1} samples={_sampleCount} consistency={bestCount}/{_sampleCount})");
+                    break;
+            }
+        }
+
+        ResetBuffer();
+    }
+
+    private void ResetBuffer()
+    {
+        _buffering = false;
+        _bufferPeak = 0f;
+        _sampleCount = 0;
+        for (int i = 0; i < _dirCounts.Length; i++) _dirCounts[i] = 0;
     }
 
     private void UpdateCircleDetection(bool candUp, bool candDown, bool candLeft, bool candRight)
