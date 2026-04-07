@@ -127,13 +127,25 @@ public class InputManager : MonoBehaviour
         Debug.Log($"Action triggered: {context.action.name} - phase: {context.phase}");
     }
 
-    [SerializeField] private float swingThreshold = 2f;
+    [SerializeField] private float swingThreshold = 10f;
+
+    // Time window: direction must be seen this many times within the window to confirm
+    [SerializeField] private int swingConfirmHits = 2;
+    [SerializeField] private float swingConfirmWindow = 0.15f;  // seconds
+
+    // Cooldown in seconds after a swing fires before the same direction can fire again
+    [SerializeField] private float swingCooldown = 0.3f;
 
     // Wand input scaling — converts raw gyro ROT values to the same range as mouse deltas
     [SerializeField] private float wandSensitivity = 0.05f;
 
     // When true, left/right swings are mirrored when the user is behind the display
     [SerializeField] private bool mirrorWhenBehind = true;
+
+    // Swing confirmation state — hit count and time of first hit in current window
+    private int _confirmUp, _confirmDown, _confirmLeft, _confirmRight;
+    private float _windowUp, _windowDown, _windowLeft, _windowRight;
+    private float _cooldownUp, _cooldownDown, _cooldownLeft, _cooldownRight;
 
     // Circle detection — fires when all 4 swing directions are hit within a time window
     [SerializeField] private float circleTimeWindow = 2.0f;
@@ -163,7 +175,10 @@ public class InputManager : MonoBehaviour
         {
             Vector2 wandRot = WandConnection.Instance.Rotation * wandSensitivity;
             if (wandRot.sqrMagnitude > 0.001f)
+            {
                 lookInput = wandRot;
+                Debug.Log($"[Wand Input] raw={WandConnection.Instance.Rotation} scaled={wandRot} threshold={swingThreshold}");
+            }
         }
 
         LookY = lookInput.y;
@@ -181,31 +196,106 @@ public class InputManager : MonoBehaviour
         if (EffectiveSide == InputSide.Back || EffectiveSide == InputSide.Left)
             mirror = !mirror;
 
-        // Pick only the dominant axis, ignore if below threshold
+        // Tick cooldowns
+        float dt = Time.deltaTime;
+        _cooldownUp = Mathf.Max(0f, _cooldownUp - dt);
+        _cooldownDown = Mathf.Max(0f, _cooldownDown - dt);
+        _cooldownLeft = Mathf.Max(0f, _cooldownLeft - dt);
+        _cooldownRight = Mathf.Max(0f, _cooldownRight - dt);
+
+        // Determine candidate direction (dominant axis, above threshold)
+        bool candidateUp = false, candidateDown = false, candidateLeft = false, candidateRight = false;
+
         if (absX > absY)
         {
             if (absX > swingThreshold)
             {
                 bool goingLeft = lookInput.x < 0f;
                 if (mirror) goingLeft = !goingLeft;
-                swingLeft = goingLeft;
-                swingRight = !goingLeft;
+                candidateLeft = goingLeft;
+                candidateRight = !goingLeft;
             }
         }
         else
         {
             if (absY > swingThreshold)
             {
-                swingUp = lookInput.y > 0f;
-                swingDown = lookInput.y < 0f;
+                candidateUp = lookInput.y > 0f;
+                candidateDown = lookInput.y < 0f;
             }
         }
 
-        // Circle gesture detection
-        UpdateCircleDetection();
+        // Time-window confirmation: count hits within window, allow gaps between BLE packets
+        float now = Time.time;
+        UpdateConfirm(candidateUp,    ref _confirmUp,    ref _windowUp,    now);
+        UpdateConfirm(candidateDown,  ref _confirmDown,  ref _windowDown,  now);
+        UpdateConfirm(candidateLeft,  ref _confirmLeft,  ref _windowLeft,  now);
+        UpdateConfirm(candidateRight, ref _confirmRight, ref _windowRight, now);
+
+        if (candidateUp || candidateDown || candidateLeft || candidateRight)
+            Debug.Log($"[Swing Confirm] U={_confirmUp} D={_confirmDown} L={_confirmLeft} R={_confirmRight} need={swingConfirmHits} cdU={_cooldownUp:F2} cdD={_cooldownDown:F2}");
+
+        // Fire swing when enough hits accumulated within the window
+        if (_confirmUp >= swingConfirmHits && _cooldownUp <= 0f)
+        {
+            swingUp = true;
+            _confirmUp = 0;
+            _cooldownUp = swingCooldown;
+            Debug.Log("[Swing FIRED] UP");
+        }
+        if (_confirmDown >= swingConfirmHits && _cooldownDown <= 0f)
+        {
+            swingDown = true;
+            _confirmDown = 0;
+            _cooldownDown = swingCooldown;
+            Debug.Log("[Swing FIRED] DOWN");
+        }
+        if (_confirmLeft >= swingConfirmHits && _cooldownLeft <= 0f)
+        {
+            swingLeft = true;
+            _confirmLeft = 0;
+            _cooldownLeft = swingCooldown;
+            Debug.Log("[Swing FIRED] LEFT");
+        }
+        if (_confirmRight >= swingConfirmHits && _cooldownRight <= 0f)
+        {
+            swingRight = true;
+            _confirmRight = 0;
+            _cooldownRight = swingCooldown;
+            Debug.Log("[Swing FIRED] RIGHT");
+        }
+
+        // Circle gesture detection — use raw candidates (not confirmed swings)
+        // so the circle doesn't need each direction to fully confirm
+        UpdateCircleDetection(candidateUp, candidateDown, candidateLeft, candidateRight);
     }
 
-    private void UpdateCircleDetection()
+    private void UpdateConfirm(bool candidate, ref int count, ref float windowStart, float now)
+    {
+        if (candidate)
+        {
+            if (count == 0)
+                windowStart = now;  // start new window
+
+            // if still within the window, increment; otherwise reset and start fresh
+            if (now - windowStart <= swingConfirmWindow)
+            {
+                count++;
+            }
+            else
+            {
+                count = 1;
+                windowStart = now;
+            }
+        }
+        else if (count > 0 && now - windowStart > swingConfirmWindow)
+        {
+            // window expired with no new hit — reset stale counts
+            count = 0;
+        }
+    }
+
+    private void UpdateCircleDetection(bool candUp, bool candDown, bool candLeft, bool candRight)
     {
         // Cooldown after firing
         if (_circleCooldown)
@@ -215,11 +305,11 @@ public class InputManager : MonoBehaviour
             return;
         }
 
-        // Record which directions have been hit
-        if (swingUp) _circleHitUp = true;
-        if (swingDown) _circleHitDown = true;
-        if (swingLeft) _circleHitLeft = true;
-        if (swingRight) _circleHitRight = true;
+        // Record which directions have been hit (raw candidates, not confirmed swings)
+        if (candUp) _circleHitUp = true;
+        if (candDown) _circleHitDown = true;
+        if (candLeft) _circleHitLeft = true;
+        if (candRight) _circleHitRight = true;
 
         // Start the timer once any direction is hit
         if (_circleHitUp || _circleHitDown || _circleHitLeft || _circleHitRight)

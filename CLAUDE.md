@@ -89,6 +89,42 @@ Long-press button (3+ seconds) to toggle: first starts cal, second ends and save
 
 Pitch (X) tracks correctly. Yaw and Roll show ~half expected angle and jump erratically. All three use the same `angleToDeg()` formula. Root cause under investigation — see memory file `project_wand_hardware.md` for full details.
 
+### Known Issue: Wand Swing Detection Sensitivity
+
+**Status**: Partially fixed, still needs tuning. False positives persist — the wand registers swings when the user only presses a button or makes tiny movements.
+
+**Root cause**: The BLE protocol sends gyro rotation data (`ROT <x> <y>`) which arrives in bursts with duplicate frames and zero-gaps between packets. The native plugin uses `ConsumeRotation` — values repeat for 2 frames then go to zero until the next BLE packet.
+
+**What was tried (April 2026)**:
+
+1. **Simple threshold increase** (`swingThreshold`): Didn't help alone — even high thresholds (50) don't prevent false triggers because wand jitter can spike briefly.
+
+2. **Consecutive-frame confirmation** (`swingConfirmFrames`): Required N consecutive frames above threshold. Failed because BLE data pattern is `value, value, 0, 0, value, value` — the zero-gap frames reset the counter every time, so it never reached the target.
+
+3. **Time-window confirmation** (current approach): Instead of consecutive frames, count hits within a time window (0.15s). Tolerates BLE gaps. This works better but still has issues:
+   - Counter wasn't expiring stale hits → fixed by resetting when window expires with no new hit
+   - Threshold too low meant tiny drift exceeded it → raised default to 10
+   - Still gets false positives when pressing button causes slight hand movement
+
+**Current tunable parameters** (all serialized, tunable in Inspector):
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `swingThreshold` | 10 | Minimum scaled input magnitude to count as a candidate |
+| `swingConfirmHits` | 2 | Number of hits needed within the window to fire |
+| `swingConfirmWindow` | 0.15s | Time window for accumulating hits |
+| `swingCooldown` | 0.3s | Cooldown after a swing fires before same direction can fire again |
+| `wandSensitivity` | 0.05 | Multiplier on raw wand gyro values |
+
+**Scaled wand values observed**: Idle jitter ~0.5-8, gentle movement ~5-10, real swings ~20-80.
+
+**Ideas not yet tried**:
+- Require minimum *duration* of sustained motion (not just spike count)
+- Use acceleration (change in velocity) rather than raw velocity — a swing has a clear ramp-up signature
+- Debounce: ignore all input for a short window after button press events
+- Separate thresholds for wand vs mouse (wand is noisier)
+- Low-pass filter on wand input to smooth out spikes before threshold check
+
 ## Input Side Switching (Pepper's Ghost)
 
 The pepper's ghost display shows 4 distinct holograms (one per side). Since wand yaw is unreliable, side switching is done explicitly via Lua.
