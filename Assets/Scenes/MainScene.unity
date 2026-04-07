@@ -320,18 +320,21 @@ MonoBehaviour:
   swingUp: 0
   swingDown: 0
   swingCircle: 0
-  emaAlpha: 0.35
+  accelSwingThreshold: 80
+  gyroSwingThreshold: 50
+  gyroWeight: 0.5
+  invertGyroH: 0
+  invertGyroV: 0
+  debugMoveCursor: 1
+  cursorSensitivity: 0.5
+  mouseSwingThreshold: 10
   buttonDebounceTime: 0.15
-  entryThreshold: 5
-  swingThreshold: 0.5
-  intentBufferTime: 0.18
-  consistencyRatio: 0.6
-  minSamples: 3
-  accelGateThreshold: 150
   swingCooldown: 0.3
   reboundSuppression: 0.25
-  wandSensitivity: 0.05
   mirrorWhenBehind: 1
+  accelLookbackTime: 0.1
+  accelSmoothFactor: 0.4
+  confirmationFrames: 2
   circleTimeWindow: 1
 --- !u!114 &42316780
 MonoBehaviour:
@@ -3001,18 +3004,21 @@ MonoBehaviour:
   swingUp: 0
   swingDown: 0
   swingCircle: 0
-  emaAlpha: 0.35
+  accelSwingThreshold: 80
+  gyroSwingThreshold: 50
+  gyroWeight: 0.5
+  invertGyroH: 0
+  invertGyroV: 0
+  debugMoveCursor: 1
+  cursorSensitivity: 0.5
+  mouseSwingThreshold: 10
   buttonDebounceTime: 0.15
-  entryThreshold: 5
-  swingThreshold: 0.5
-  intentBufferTime: 0.18
-  consistencyRatio: 0.6
-  minSamples: 3
-  accelGateThreshold: 150
   swingCooldown: 0.3
   reboundSuppression: 0.25
-  wandSensitivity: 0.05
   mirrorWhenBehind: 1
+  accelLookbackTime: 0.1
+  accelSmoothFactor: 0.4
+  confirmationFrames: 2
   circleTimeWindow: 1
 --- !u!1660057539 &9223372036854775807
 SceneRoots:

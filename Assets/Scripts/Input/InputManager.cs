@@ -137,17 +137,27 @@ public class InputManager : MonoBehaviour
         Debug.Log($"Action triggered: {context.action.name} - phase: {context.phase}");
     }
 
-    // --- Wand Acceleration-Based Swing Detection ---
-    [Header("Wand: Acceleration Swing Detection")]
-    [SerializeField] [Tooltip("Minimum accel delta magnitude (g×100) to register a swing")]
+    // --- Sensor Fusion Swing Detection (Accel + Gyro) ---
+    [Header("Wand: Accel Swing Detection")]
+    [SerializeField] [Tooltip("Accel delta magnitude (g×100) that equals 'full strength' for normalization")]
     private float accelSwingThreshold = 80f;
+
+    [Header("Wand: Gyro Swing Detection")]
+    [SerializeField] [Tooltip("Accumulated gyro magnitude over lookback that equals 'full strength'")]
+    private float gyroSwingThreshold = 50f;
+    [SerializeField] [Range(0f, 1f)] [Tooltip("0 = accel only, 1 = gyro only, 0.5 = equal blend")]
+    private float gyroWeight = 0.5f;
+    [SerializeField] [Tooltip("Invert gyro horizontal axis if direction is flipped")]
+    private bool invertGyroH;
+    [SerializeField] [Tooltip("Invert gyro vertical axis if direction is flipped")]
+    private bool invertGyroV;
 
     [Header("Wand: IMU Axis Mapping")]
     private int horizontalAxis = 1;
     private int verticalAxis = 2;
 
-    [Header("Debug: Accel Visualizer")]
-    [SerializeField] [Tooltip("Show on-screen dot that moves with wand acceleration")]
+    [Header("Debug: Swing Visualizer")]
+    [SerializeField] [Tooltip("Show on-screen dot that moves with fused swing signal")]
     private bool debugMoveCursor = true;
     [SerializeField] private float cursorSensitivity = 0.5f;
     private RectTransform _debugIndicator;
@@ -177,13 +187,29 @@ public class InputManager : MonoBehaviour
     private float _cooldownUp, _cooldownDown, _cooldownLeft, _cooldownRight;
 
     // Acceleration macro-delta: compare current accel to accel N seconds ago
-    // This telescopes the sum of all frame deltas into a single subtraction,
-    // absorbing pre-swing wind-up and deceleration spikes.
     private struct AccelRecord { public float time; public Vector3 accel; }
     private readonly Queue<AccelRecord> _accelHistory = new Queue<AccelRecord>();
-    [Header("Accel Lookback Window")]
-    [SerializeField] [Tooltip("How far back to compare acceleration (seconds)")]
+    [Header("Lookback Window")]
+    [SerializeField] [Tooltip("How far back to compare acceleration / accumulate gyro (seconds)")]
     private float accelLookbackTime = 0.1f;
+
+    // EMA smoothing on raw acceleration to dampen single-frame sensor spikes
+    [Header("Accel Smoothing")]
+    [SerializeField] [Tooltip("EMA factor (0-1). Lower = smoother but laggier")]
+    private float accelSmoothFactor = 0.4f;
+    private Vector3 _smoothedAccel;
+    private bool _smoothedAccelInitialized;
+
+    // Gyro accumulation over lookback window (ROT is consumed each frame, so we sum)
+    private struct GyroRecord { public float time; public Vector2 rot; }
+    private readonly Queue<GyroRecord> _gyroHistory = new Queue<GyroRecord>();
+
+    // Confirmation: require N consecutive frames above threshold in same direction
+    [Header("Swing Confirmation")]
+    [SerializeField] [Tooltip("Consecutive frames above threshold before firing")]
+    private int confirmationFrames = 2;
+    private SwingDir _candidateDir = SwingDir.None;
+    private int _candidateCount;
 
     // Circle detection
     [Header("Circle Gesture")]
@@ -229,10 +255,14 @@ public class InputManager : MonoBehaviour
         if (isWand)
         {
             bool buttonNow = WandConnection.Instance.ButtonPressed;
-            // Clear accel history on both press and release edges
+            // Clear all history + smoothing on both press and release edges
             if (buttonNow != _prevButtonPressed)
             {
                 _accelHistory.Clear();
+                _gyroHistory.Clear();
+                _smoothedAccelInitialized = false;
+                _candidateDir = SwingDir.None;
+                _candidateCount = 0;
                 if (buttonNow) _buttonDebounceTimer = buttonDebounceTime;
             }
             _prevButtonPressed = buttonNow;
@@ -248,6 +278,10 @@ public class InputManager : MonoBehaviour
         {
             _buttonDebounceTimer -= dt;
             _accelHistory.Clear();
+            _gyroHistory.Clear();
+            _smoothedAccelInitialized = false;
+            _candidateDir = SwingDir.None;
+            _candidateCount = 0;
             UpdateCircleDetection(false, false, false, false);
             return;
         }
@@ -256,58 +290,128 @@ public class InputManager : MonoBehaviour
 
         if (isWand)
         {
-            // --- Acceleration macro-delta: current vs lookbackTime ago ---
+            // --- Sensor Fusion: Accel macro-delta + Gyro accumulation ---
             float now = Time.time;
-            Vector3 currentAccel = WandConnection.Instance.Acceleration;
+            Vector3 rawAccel = WandConnection.Instance.Acceleration;
+            Vector2 rawGyro = WandConnection.Instance.Rotation; // consumed each frame
 
-            // Record current frame
+            // ── Accel: EMA smoothing + macro-delta ──
+            if (!_smoothedAccelInitialized)
+            {
+                _smoothedAccel = rawAccel;
+                _smoothedAccelInitialized = true;
+            }
+            else
+            {
+                _smoothedAccel = Vector3.Lerp(_smoothedAccel, rawAccel, accelSmoothFactor);
+            }
+            Vector3 currentAccel = _smoothedAccel;
+
             _accelHistory.Enqueue(new AccelRecord { time = now, accel = currentAccel });
 
-            // Prune entries older than lookback window
+            // Check lookback guard BEFORE pruning
+            float oldestAge = now - _accelHistory.Peek().time;
+            bool windowReady = oldestAge >= accelLookbackTime;
+
             while (_accelHistory.Count > 1 && now - _accelHistory.Peek().time > accelLookbackTime)
                 _accelHistory.Dequeue();
 
-            // Macro-delta: net acceleration change over the lookback window
-            // Telescopes sum of all frame deltas into a single subtraction
             Vector3 macroDelta = currentAccel - _accelHistory.Peek().accel;
             AccelDelta = macroDelta;
 
-            // Extract mapped axes
-            float hVal = macroDelta[horizontalAxis];
-            float vVal = -macroDelta[verticalAxis];
+            // ── Gyro: accumulate over lookback window ──
+            // ROT is consumed per frame, so each value is incremental rotation.
+            // Sum over the window = total rotation during the lookback period.
+            _gyroHistory.Enqueue(new GyroRecord { time = now, rot = rawGyro });
+            while (_gyroHistory.Count > 1 && now - _gyroHistory.Peek().time > accelLookbackTime)
+                _gyroHistory.Dequeue();
 
-            LookY = vVal;
+            Vector2 gyroSum = Vector2.zero;
+            foreach (var rec in _gyroHistory)
+                gyroSum += rec.rot;
+            // gyroSum.x = rotX = -gz*3 → horizontal swing (Z-axis gyro)
+            // gyroSum.y = rotY = gy*3  → vertical swing (Y-axis gyro)
 
-            // Debug: show macro-delta as dot position
+            // ── Fuse: normalize both signals, blend with weights ──
+            float accelWeight = 1f - gyroWeight;
+
+            // Accel component (from macro-delta mapped axes)
+            float accelH = macroDelta[horizontalAxis] / accelSwingThreshold;
+            float accelV = macroDelta[verticalAxis] / accelSwingThreshold;
+
+            // Gyro component (from accumulated rotation)
+            float gyroH = (invertGyroH ? -1f : 1f) * gyroSum.x / gyroSwingThreshold;
+            float gyroV = (invertGyroV ? -1f : 1f) * gyroSum.y / gyroSwingThreshold;
+
+            // Fused signal (in normalized space: 1.0 = threshold)
+            float fusedH = accelWeight * accelH + gyroWeight * gyroH;
+            float fusedV = accelWeight * accelV + gyroWeight * gyroV;
+
+            LookY = fusedV;
+
+            // Debug: show fused signal as dot position
             if (debugMoveCursor && _debugIndicator != null)
             {
                 _debugIndicator.anchoredPosition = new Vector2(
-                    hVal * cursorSensitivity,
-                    vVal * cursorSensitivity);
+                    fusedH * cursorSensitivity * accelSwingThreshold,
+                    fusedV * cursorSensitivity * accelSwingThreshold);
             }
 
-            float absH = Mathf.Abs(hVal);
-            float absV = Mathf.Abs(vVal);
+            // Minimum lookback guard: don't fire swings until window is fully populated
+            if (!windowReady)
+            {
+                UpdateCircleDetection(false, false, false, false);
+                return;
+            }
+
+            float absH = Mathf.Abs(fusedH);
+            float absV = Mathf.Abs(fusedV);
             float dominant = Mathf.Max(absH, absV);
 
-            if (dominant > accelSwingThreshold)
+            if (dominant > 1.0f) // 1.0 = combined threshold in normalized space
             {
+                SwingDir dir;
                 if (absH > absV)
                 {
-                    bool goingLeft = hVal < 0f;
+                    bool goingLeft = fusedH < 0f;
                     if (mirror) goingLeft = !goingLeft;
-                    detected = goingLeft ? SwingDir.Left : SwingDir.Right;
+                    dir = goingLeft ? SwingDir.Left : SwingDir.Right;
                 }
                 else
                 {
-                    detected = vVal > 0f ? SwingDir.Up : SwingDir.Down;
+                    dir = fusedV > 0f ? SwingDir.Up : SwingDir.Down;
                 }
 
-                // Clear history after firing to prevent re-triggering on same motion
-                _accelHistory.Clear();
+                // Confirmation: require consecutive frames in same direction
+                if (dir == _candidateDir)
+                {
+                    _candidateCount++;
+                }
+                else
+                {
+                    _candidateDir = dir;
+                    _candidateCount = 1;
+                }
 
-                string label = detected == SwingDir.Up ? "DOWN" : detected == SwingDir.Down ? "UP" : detected.ToString();
-                Debug.Log($"[Accel Swing] macro=({macroDelta.x:F0},{macroDelta.y:F0},{macroDelta.z:F0}) h={hVal:F0} v={vVal:F0} → {label}");
+                if (_candidateCount >= confirmationFrames)
+                {
+                    detected = dir;
+                    // Clear history + confirmation state after firing
+                    _accelHistory.Clear();
+                    _gyroHistory.Clear();
+                    _smoothedAccel = rawAccel;
+                    _candidateDir = SwingDir.None;
+                    _candidateCount = 0;
+
+                    string label = detected == SwingDir.Up ? "DOWN" : detected == SwingDir.Down ? "UP" : detected.ToString();
+                    Debug.Log($"[Swing] fused=({fusedH:F2},{fusedV:F2}) accel=({accelH:F2},{accelV:F2}) gyro=({gyroH:F2},{gyroV:F2}) → {label}");
+                }
+            }
+            else
+            {
+                // Below threshold — reset confirmation
+                _candidateDir = SwingDir.None;
+                _candidateCount = 0;
             }
         }
         else

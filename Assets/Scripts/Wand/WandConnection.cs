@@ -178,12 +178,14 @@ public class WandConnection : MonoBehaviour
         // Poll native state
         State = (ConnectionState)WandBLE_GetState();
         ButtonPressed = WandBLE_GetButton() != 0;
-        Rotation = new Vector2(WandBLE_GetRotX(), WandBLE_GetRotY());
+        // Negate vertical axes to match Unity coordinate system
+        // (same convention as Roll/Yaw negation below)
+        Rotation = new Vector2(WandBLE_GetRotX(), -WandBLE_GetRotY());
         WandBLE_ConsumeRotation();
         // Don't consume acceleration — let atomics hold last value until next BLE packet.
         // This is critical for delta-based detection: if Unity runs faster than BLE,
         // current == prev → delta = 0 (correct). Consuming would create phantom deltas.
-        Acceleration = new Vector3(WandBLE_GetAccX(), WandBLE_GetAccY(), WandBLE_GetAccZ());
+        Acceleration = new Vector3(WandBLE_GetAccX(), WandBLE_GetAccY(), -WandBLE_GetAccZ());
 
         // Orientation (firmware sends degrees × 10 with ×360 scaling, normalize to ±180)
         Roll  = NormalizeAngle(-WandBLE_GetRoll() / 10f);
