@@ -70,6 +70,14 @@ public class InputManager : MonoBehaviour
     public bool swingDown = false;
     public bool swingCircle = false;
 
+    /// <summary>True for one frame when a short tap (not hold) is detected.</summary>
+    public bool buttonTap = false;
+    /// <summary>True while button is held past the tap threshold (intent to swing).</summary>
+    public bool buttonHold = false;
+
+    /// <summary>Raw horizontal input velocity this frame (mouse delta X or wand accel X delta).</summary>
+    public float LookX { get; private set; }
+
     /// <summary>Raw vertical input velocity this frame (mouse delta Y or wand accel Y delta).</summary>
     public float LookY { get; private set; }
 
@@ -167,18 +175,20 @@ public class InputManager : MonoBehaviour
     [SerializeField] [Tooltip("Minimum mouse delta to register a swing")]
     private float mouseSwingThreshold = 10f;
 
-    // --- Button Debounce ---
-    [Header("Button Debounce")]
+    // --- Button Tap vs Hold ---
+    [Header("Button Tap/Hold")]
+    [SerializeField] [Tooltip("Max seconds for a press to count as tap (not hold)")]
+    private float tapMaxDuration = 0.2f;
     [SerializeField] [Tooltip("Ignore swing input for this long after button press")]
     private float buttonDebounceTime = 0.1f;
     private float _buttonDebounceTimer;
     private bool _prevButtonPressed;
+    private float _buttonPressTime;
+    private bool _buttonTapPending; // true while button held and duration < tapMaxDuration
 
     // --- Cooldowns ---
     [Header("Cooldowns")]
     [SerializeField] private float swingCooldown = 0.3f;
-    [SerializeField] [Tooltip("Suppress opposite direction after swing to block rebound/deceleration")]
-    private float reboundSuppression = 0.25f;
 
     // When true, left/right swings are mirrored when the user is behind the display
     [SerializeField] private bool mirrorWhenBehind = true;
@@ -211,6 +221,14 @@ public class InputManager : MonoBehaviour
     private SwingDir _candidateDir = SwingDir.None;
     private int _candidateCount;
 
+    // Conviction: after a swing fires, temporarily raise threshold to filter rewind
+    [Header("Conviction")]
+    [SerializeField] [Tooltip("Threshold multiplier right after a swing fires (filters weak rewinds)")]
+    private float convictionMultiplier = 1.8f;
+    [SerializeField] [Tooltip("Seconds for conviction to decay back to 1.0")]
+    private float convictionDecayTime = 0.4f;
+    private float _convictionTimer;
+
     // Circle detection
     [Header("Circle Gesture")]
     [SerializeField] private float circleTimeWindow = 2.0f;
@@ -228,6 +246,7 @@ public class InputManager : MonoBehaviour
         swingUp = false;
         swingDown = false;
         swingCircle = false;
+        buttonTap = false;
 
         if (playerInput == null || playerInput.actions == null) return;
 
@@ -251,20 +270,52 @@ public class InputManager : MonoBehaviour
         bool isWand = WandConnection.Instance != null
             && WandConnection.Instance.State == WandConnection.ConnectionState.Connected;
 
-        // --- Button Debounce + Edge Reset ---
+        // --- Button Tap/Hold + Edge Reset ---
         if (isWand)
         {
             bool buttonNow = WandConnection.Instance.ButtonPressed;
-            // Clear all history + smoothing on both press and release edges
-            if (buttonNow != _prevButtonPressed)
+
+            // Rising edge: button just pressed
+            if (buttonNow && !_prevButtonPressed)
             {
+                _buttonPressTime = Time.time;
+                _buttonTapPending = true;
                 _accelHistory.Clear();
                 _gyroHistory.Clear();
                 _smoothedAccelInitialized = false;
                 _candidateDir = SwingDir.None;
                 _candidateCount = 0;
-                if (buttonNow) _buttonDebounceTimer = buttonDebounceTime;
+                _convictionTimer = 0f;
+                _buttonDebounceTimer = buttonDebounceTime;
             }
+
+            // Falling edge: button just released
+            if (!buttonNow && _prevButtonPressed)
+            {
+                // Short press = tap, long press = was a hold (already set)
+                if (_buttonTapPending)
+                {
+                    buttonTap = true;
+                    Debug.Log("[Button] TAP");
+                }
+                buttonHold = false;
+                _buttonTapPending = false;
+                _accelHistory.Clear();
+                _gyroHistory.Clear();
+                _smoothedAccelInitialized = false;
+                _candidateDir = SwingDir.None;
+                _candidateCount = 0;
+                _convictionTimer = 0f;
+            }
+
+            // While held: promote to hold after tapMaxDuration
+            if (buttonNow && _buttonTapPending && (Time.time - _buttonPressTime) >= tapMaxDuration)
+            {
+                _buttonTapPending = false;
+                buttonHold = true;
+                Debug.Log("[Button] HOLD");
+            }
+
             _prevButtonPressed = buttonNow;
 
             // No swing detection when button not held
@@ -282,6 +333,7 @@ public class InputManager : MonoBehaviour
             _smoothedAccelInitialized = false;
             _candidateDir = SwingDir.None;
             _candidateCount = 0;
+            _convictionTimer = 0f;
             UpdateCircleDetection(false, false, false, false);
             return;
         }
@@ -347,6 +399,7 @@ public class InputManager : MonoBehaviour
             float fusedH = accelWeight * accelH + gyroWeight * gyroH;
             float fusedV = accelWeight * accelV + gyroWeight * gyroV;
 
+            LookX = fusedH;
             LookY = fusedV;
 
             // Debug: show fused signal as dot position
@@ -368,48 +421,62 @@ public class InputManager : MonoBehaviour
             float absV = Mathf.Abs(fusedV);
             float dominant = Mathf.Max(absH, absV);
 
-            if (dominant > 1.0f) // 1.0 = combined threshold in normalized space
+            // Conviction: after a swing, threshold is raised temporarily to filter rewinds
+            // Strong intentional follow-ups still pass; weak rewinds don't
+            _convictionTimer = Mathf.Max(0f, _convictionTimer - dt);
+            float conviction = 1f + (convictionMultiplier - 1f) * (_convictionTimer / convictionDecayTime);
+            float effectiveThreshold = conviction; // 1.0 = base, up to convictionMultiplier
+
+            // Determine direction from fused signal
+            SwingDir signalDir = SwingDir.None;
+            if (dominant > effectiveThreshold)
             {
-                SwingDir dir;
                 if (absH > absV)
                 {
                     bool goingLeft = fusedH < 0f;
                     if (mirror) goingLeft = !goingLeft;
-                    dir = goingLeft ? SwingDir.Left : SwingDir.Right;
+                    signalDir = goingLeft ? SwingDir.Left : SwingDir.Right;
                 }
                 else
                 {
-                    dir = fusedV > 0f ? SwingDir.Up : SwingDir.Down;
+                    signalDir = fusedV > 0f ? SwingDir.Up : SwingDir.Down;
                 }
+            }
 
+            // Feed signal direction into circle detection
+            UpdateCircleDetection(
+                signalDir == SwingDir.Up, signalDir == SwingDir.Down,
+                signalDir == SwingDir.Left, signalDir == SwingDir.Right);
+
+            if (signalDir != SwingDir.None)
+            {
                 // Confirmation: require consecutive frames in same direction
-                if (dir == _candidateDir)
+                if (signalDir == _candidateDir)
                 {
                     _candidateCount++;
                 }
                 else
                 {
-                    _candidateDir = dir;
+                    _candidateDir = signalDir;
                     _candidateCount = 1;
                 }
 
                 if (_candidateCount >= confirmationFrames)
                 {
-                    detected = dir;
-                    // Clear history + confirmation state after firing
+                    detected = signalDir;
                     _accelHistory.Clear();
                     _gyroHistory.Clear();
                     _smoothedAccel = rawAccel;
                     _candidateDir = SwingDir.None;
                     _candidateCount = 0;
+                    _convictionTimer = convictionDecayTime;
 
                     string label = detected == SwingDir.Up ? "DOWN" : detected == SwingDir.Down ? "UP" : detected.ToString();
-                    Debug.Log($"[Swing] fused=({fusedH:F2},{fusedV:F2}) accel=({accelH:F2},{accelV:F2}) gyro=({gyroH:F2},{gyroV:F2}) → {label}");
+                    Debug.Log($"[Swing] fused=({fusedH:F2},{fusedV:F2}) conviction={conviction:F2} → {label}");
                 }
             }
             else
             {
-                // Below threshold — reset confirmation
                 _candidateDir = SwingDir.None;
                 _candidateCount = 0;
             }
@@ -421,6 +488,7 @@ public class InputManager : MonoBehaviour
             if (look != null)
             {
                 Vector2 mouseDelta = look.ReadValue<Vector2>();
+                LookX = mouseDelta.x;
                 LookY = mouseDelta.y;
 
                 float absX = Mathf.Abs(mouseDelta.x);
@@ -443,34 +511,33 @@ public class InputManager : MonoBehaviour
             }
         }
 
-        // Feed into circle detection
-        UpdateCircleDetection(
-            detected == SwingDir.Up, detected == SwingDir.Down,
-            detected == SwingDir.Left, detected == SwingDir.Right);
+        // Feed mouse swings into circle detection (wand path handled above)
+        if (!isWand)
+        {
+            UpdateCircleDetection(
+                detected == SwingDir.Up, detected == SwingDir.Down,
+                detected == SwingDir.Left, detected == SwingDir.Right);
+        }
 
-        // Fire swing with cooldown + rebound suppression
+        // Fire swing with cooldown
         if (detected != SwingDir.None)
         {
             switch (detected)
             {
                 case SwingDir.Up when _cooldownUp <= 0f:
                     swingUp = true; _cooldownUp = swingCooldown;
-                    _cooldownDown = Mathf.Max(_cooldownDown, reboundSuppression);
                     Debug.Log("[Swing FIRED] UP");
                     break;
                 case SwingDir.Down when _cooldownDown <= 0f:
                     swingDown = true; _cooldownDown = swingCooldown;
-                    _cooldownUp = Mathf.Max(_cooldownUp, reboundSuppression);
                     Debug.Log("[Swing FIRED] DOWN");
                     break;
                 case SwingDir.Left when _cooldownLeft <= 0f:
                     swingLeft = true; _cooldownLeft = swingCooldown;
-                    _cooldownRight = Mathf.Max(_cooldownRight, reboundSuppression);
                     Debug.Log("[Swing FIRED] LEFT");
                     break;
                 case SwingDir.Right when _cooldownRight <= 0f:
                     swingRight = true; _cooldownRight = swingCooldown;
-                    _cooldownLeft = Mathf.Max(_cooldownLeft, reboundSuppression);
                     Debug.Log("[Swing FIRED] RIGHT");
                     break;
             }
@@ -494,7 +561,9 @@ public class InputManager : MonoBehaviour
         if (_circleHitUp || _circleHitDown || _circleHitLeft || _circleHitRight)
             _circleTimer += Time.deltaTime;
 
-        if (_circleHitUp && _circleHitDown && _circleHitLeft && _circleHitRight)
+        int hitCount = (_circleHitUp ? 1 : 0) + (_circleHitDown ? 1 : 0)
+                     + (_circleHitLeft ? 1 : 0) + (_circleHitRight ? 1 : 0);
+        if (hitCount >= 3) // 3 of 4 directions = ~270°, good enough
         {
             swingCircle = true;
             ResetCircleState();

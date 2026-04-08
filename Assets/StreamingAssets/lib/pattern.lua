@@ -16,7 +16,9 @@ function Pattern.new(sequence, opts)
     local self = setmetatable({}, Pattern)
     self.sequence = sequence or {}
     self.time_limit = (opts and opts.time_limit) or 10
+    self.max_mistakes = (opts and opts.max_mistakes) or 3
     self._step = 0
+    self._mistakes = 0
     self._active = false
     self._elapsed = 0
     self._callbacks = {}
@@ -25,6 +27,7 @@ end
 
 function Pattern:start()
     self._step = 0
+    self._mistakes = 0
     self._active = true
     self._elapsed = 0
     self:_fire("start", self.sequence)
@@ -70,8 +73,8 @@ function Pattern:input(direction)
             self:_fire("match", self._elapsed)
         end
     else
-        self._active = false
-        self:_fire("fail", "wrong", self._step, #self.sequence)
+        self._step = self._step - 1  -- don't advance on wrong input
+        self:_fire("mistake", self._step, #self.sequence)
     end
 end
 

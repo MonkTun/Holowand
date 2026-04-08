@@ -320,6 +320,8 @@ MonoBehaviour:
   swingUp: 0
   swingDown: 0
   swingCircle: 0
+  buttonTap: 0
+  buttonHold: 0
   accelSwingThreshold: 80
   gyroSwingThreshold: 50
   gyroWeight: 0.5
@@ -328,13 +330,15 @@ MonoBehaviour:
   debugMoveCursor: 1
   cursorSensitivity: 0.5
   mouseSwingThreshold: 10
+  tapMaxDuration: 0.2
   buttonDebounceTime: 0.15
   swingCooldown: 0.3
-  reboundSuppression: 0.25
   mirrorWhenBehind: 1
   accelLookbackTime: 0.1
   accelSmoothFactor: 0.4
   confirmationFrames: 2
+  convictionMultiplier: 1.8
+  convictionDecayTime: 0.4
   circleTimeWindow: 1
 --- !u!114 &42316780
 MonoBehaviour:
@@ -1273,7 +1277,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!4 &584525633
 Transform:
   m_ObjectHideFlags: 0
@@ -1318,7 +1322,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!114 &590824761
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -3004,6 +3008,8 @@ MonoBehaviour:
   swingUp: 0
   swingDown: 0
   swingCircle: 0
+  buttonTap: 0
+  buttonHold: 0
   accelSwingThreshold: 80
   gyroSwingThreshold: 50
   gyroWeight: 0.5
@@ -3012,13 +3018,15 @@ MonoBehaviour:
   debugMoveCursor: 1
   cursorSensitivity: 0.5
   mouseSwingThreshold: 10
+  tapMaxDuration: 0.2
   buttonDebounceTime: 0.15
   swingCooldown: 0.3
-  reboundSuppression: 0.25
   mirrorWhenBehind: 1
   accelLookbackTime: 0.1
   accelSmoothFactor: 0.4
   confirmationFrames: 2
+  convictionMultiplier: 1.8
+  convictionDecayTime: 0.4
   circleTimeWindow: 1
 --- !u!1660057539 &9223372036854775807
 SceneRoots:

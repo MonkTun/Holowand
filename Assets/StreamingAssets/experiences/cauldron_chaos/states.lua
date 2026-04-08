@@ -5,6 +5,7 @@ local Pattern  = require("pattern")
 local Patterns = require("patterns")
 local Chopping   = require("chopping")
 local FruitNinja = require("fruitninja")
+local SkullSpin  = require("skullspin")
 
 local M = {}
 
@@ -207,6 +208,17 @@ function M.new(ctx)
             })
 
             holo.play_sound("whoosh")
+
+            if g.current_card.vo then
+                holo.after(1.5, function()
+                    -- duck music so VO is audible
+                    holo.set_music("music", { volume = 0.15 })
+                    holo.play_sound(g.current_card.vo)
+                    holo.after(2.0, function()
+                        holo.set_music("music", { volume = 0.5 })
+                    end)
+                end)
+            end
         end,
         update = function(dt)
             g.state_timer = g.state_timer + dt
@@ -400,6 +412,9 @@ function M.new(ctx)
             if minigame_type == "fruitninja" then
                 callbacks.num_fruits = mg_opts.num_fruits or 8
                 g.minigame = FruitNinja.new(callbacks)
+            elseif minigame_type == "skullspin" then
+                callbacks.streak = g.streak:current()
+                g.minigame = SkullSpin.new(callbacks)
             else
                 -- default: chopping
                 local min_cuts = mg_opts.min_cuts or 7
@@ -480,7 +495,8 @@ function M.new(ctx)
                 })
                 holo.vfx("explosion", { x = 0, y = -1, z = 0, scale = 1 })
             else
-                holo.play_sound("game_yikes")
+                local fail_sound = g.fail_reason == "timeout" and "vo_timer_over" or "game_yikes"
+                holo.play_sound(fail_sound)
                 local reason_text = g.fail_reason == "timeout" and "TIME'S UP!" or "WRONG!"
                 hud:set(player.side, "result", reason_text .. " " .. points, {
                     size = 56, color = "#FF4444", anchor_x = 0.5, anchor_y = 0.6,

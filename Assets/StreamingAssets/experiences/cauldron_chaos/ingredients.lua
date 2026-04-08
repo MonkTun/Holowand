@@ -7,6 +7,7 @@ local function make_ingredients()
         {
             name = "Volatile Essence",
             desc = "Next fail = double penalty",
+            vo = "vo_game_penalty",
             on_success = function(g) end,
             on_fail = function(g) end,
             on_draw = function(g)
@@ -16,6 +17,7 @@ local function make_ingredients()
         {
             name = "Second Stir",
             desc = "Success = extra turn",
+            vo = "vo_game_extra",
             on_success = function(g)
                 g.extra_turn = true
             end,
@@ -24,6 +26,7 @@ local function make_ingredients()
         {
             name = "Pungent Fumes",
             desc = "Success = skip next player",
+            vo = "vo_game_skip",
             on_success = function(g)
                 g.turn_mgr:skip()
             end,
@@ -32,36 +35,47 @@ local function make_ingredients()
         {
             name = "Cursed Root",
             desc = "Success = reverse turn order",
+            vo = "vo_game_reverse",
             on_success = function(g)
                 g.turn_mgr:reverse()
             end,
             on_fail = function(g) end,
         },
-        {
-            name = "Stabilizing Salt",
-            desc = "Success = reduce streak pressure",
-            on_success = function(g)
-                g.streak:reduce(2)
-            end,
-            on_fail = function(g) end,
-        },
-        {
-            name = "Mimic Hex",
-            desc = "Next player repeats your pattern",
-            on_success = function(g)
-                g.mimic_pattern = g.current_sequence
-            end,
-            on_fail = function(g)
-                g.mimic_pattern = g.current_sequence
-            end,
-        },
-        -- Chopping minigame
+        -- {
+        --     name = "Stabilizing Salt",
+        --     desc = "Success = reduce streak pressure",
+        --     on_success = function(g)
+        --         g.streak:reduce(2)
+        --     end,
+        --     on_fail = function(g) end,
+        -- },
+        -- {
+        --     name = "Mimic Hex",
+        --     desc = "Next player repeats your pattern",
+        --     on_success = function(g)
+        --         g.mimic_pattern = g.current_sequence
+        --     end,
+        --     on_fail = function(g)
+        --         g.mimic_pattern = g.current_sequence
+        --     end,
+        -- },
+        Chopping minigame (disabled for testing)
         {
             name = "Carrot",
             desc = "Chop the carrot!",
             copies = 6,
             minigame = "chopping",
             minigame_opts = { food_type = "carrot", min_cuts = 7, max_cuts = 15, vo = "vo_game_carrot" },
+            on_success = function(g) end,
+            on_fail = function(g) end,
+        },
+        Skull spin minigame (disabled for testing)
+        {
+            name = "Skull Spin",
+            desc = "Spin the skull!",
+            copies = 5,
+            minigame = "skullspin",
+            minigame_opts = { vo = "vo_skull_spin" },
             on_success = function(g) end,
             on_fail = function(g) end,
         },

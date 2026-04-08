@@ -191,7 +191,6 @@ public class LuaScriptBehaviour : MonoBehaviour
     // --- Input handling ---
 
     private bool _prevSwingLeft, _prevSwingRight, _prevSwingUp, _prevSwingDown, _prevSwingCircle;
-    private bool _prevButton;
 
     private void UpdateInputTable()
     {
@@ -207,6 +206,7 @@ public class LuaScriptBehaviour : MonoBehaviour
         input["swing_down"] = im.swingDown;
         input["is_swinging"] = im.isSwinging;
         input["swing_circle"] = im.swingCircle;
+        input["look_x"] = (double)im.LookX;
         input["look_y"] = (double)im.LookY;
     }
 
@@ -222,12 +222,10 @@ public class LuaScriptBehaviour : MonoBehaviour
         if (im.swingDown && !_prevSwingDown) HoloAPI.FireEvent("swing_down");
         if (im.swingCircle && !_prevSwingCircle) HoloAPI.FireEvent("swing_circle");
 
-        // Button press: wand button OR mouse left click
-        bool button = Mouse.current != null && Mouse.current.leftButton.isPressed;
-        if (WandConnection.Instance != null)
-            button = button || WandConnection.Instance.ButtonPressed;
-        if (button && !_prevButton) HoloAPI.FireEvent("button_press");
-        _prevButton = button;
+        // Button tap: wand short-press OR mouse left click (not hold-to-swing)
+        bool mouseTap = Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame;
+        bool wandTap = im.buttonTap;
+        if (mouseTap || wandTap) HoloAPI.FireEvent("button_press");
 
         _prevSwingLeft = im.swingLeft;
         _prevSwingRight = im.swingRight;
