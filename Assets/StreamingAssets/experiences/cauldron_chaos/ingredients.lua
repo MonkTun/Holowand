@@ -59,7 +59,7 @@ local function make_ingredients()
         --         g.mimic_pattern = g.current_sequence
         --     end,
         -- },
-        Chopping minigame (disabled for testing)
+        -- Chopping minigame (disabled for testing)
         {
             name = "Carrot",
             desc = "Chop the carrot!",
@@ -69,7 +69,7 @@ local function make_ingredients()
             on_success = function(g) end,
             on_fail = function(g) end,
         },
-        Skull spin minigame (disabled for testing)
+        -- Skull spin minigame (disabled for testing)
         {
             name = "Skull Spin",
             desc = "Spin the skull!",
