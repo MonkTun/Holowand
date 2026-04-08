@@ -176,7 +176,7 @@ function FruitNinja.new(opts)
         self.last_dir = 0
 
         self.gauge_handle = holo.side.prefab(self.side, "GuageCircle", {
-            anchor_x = 0.5, anchor_y = 0.85,
+            anchor_x = 0.5, anchor_y = 0.75,
         })
 
         -- launch first fruit immediately

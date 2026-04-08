@@ -327,7 +327,7 @@ MonoBehaviour:
   gyroWeight: 0.5
   invertGyroH: 0
   invertGyroV: 0
-  debugMoveCursor: 1
+  debugMoveCursor: 0
   cursorSensitivity: 0.5
   mouseSwingThreshold: 10
   tapMaxDuration: 0.2
@@ -3015,7 +3015,7 @@ MonoBehaviour:
   gyroWeight: 0.5
   invertGyroH: 0
   invertGyroV: 0
-  debugMoveCursor: 1
+  debugMoveCursor: 0
   cursorSensitivity: 0.5
   mouseSwingThreshold: 10
   tapMaxDuration: 0.2

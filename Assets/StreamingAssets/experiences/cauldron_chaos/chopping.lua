@@ -144,7 +144,7 @@ function Chopping.new(opts)
 
         -- spawn circular gauge for timer
         self.gauge_handle = holo.side.prefab(self.side, "GuageCircle", {
-            anchor_x = 0.5, anchor_y = 0.85,
+            anchor_x = 0.5, anchor_y = 0.75,
         })
         update_gauge()
     end

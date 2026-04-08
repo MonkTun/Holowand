@@ -283,7 +283,7 @@ function M.new(ctx)
 
             -- spawn timer gauge
             g.stir_gauge = holo.side.prefab(player.side, "GuageCircle", {
-                anchor_x = 0.5, anchor_y = 0.85,
+                anchor_x = 0.5, anchor_y = 0.75,
             })
 
             g.pattern_matcher = Pattern.new(seq, { time_limit = time_limit })

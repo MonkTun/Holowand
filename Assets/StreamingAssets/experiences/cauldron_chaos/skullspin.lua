@@ -67,7 +67,7 @@ function SkullSpin.new(opts)
         holo.scale(self.skull_handle, SKULL_SCALE)
 
         self.gauge_handle = holo.side.prefab(self.side, "GuageCircle", {
-            anchor_x = 0.5, anchor_y = 0.85,
+            anchor_x = 0.5, anchor_y = 0.75,
         })
 
         holo.play_sound("vo_skull_spin")
